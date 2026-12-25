@@ -34,6 +34,9 @@ class V1HomeActivity:Activity(){
  private lateinit var pulse:PulseActionButtonView
  private lateinit var horizon:HorizonSkinView
  private lateinit var snapshotOutput:TextView
+ private lateinit var snapshotButton:Button
+ private var snapshotCancellation:android.os.CancellationSignal?=null
+ private var snapshotInProgress=false
  private var currentInsets:WindowInsets?=null
  private var currentTab="홈"
  private val log=StringBuilder()
@@ -189,11 +192,25 @@ class V1HomeActivity:Activity(){
   }
   section("개발자 · 고급 옵션"){
    addView(button("기존 개발자 진단 화면 열기"){startActivity(Intent(this@V1HomeActivity,MainActivity::class.java))})
-   addView(button("권한·BSSID·GPS 1회 스냅샷 복사"){
-    val safe=DeveloperDiagnosticsController(this@V1HomeActivity).createSnapshot(currentInsets)
-    snapshotOutput.text=LogRedactor.clean(safe)
-    Toast.makeText(this@V1HomeActivity,"마스킹된 스냅샷을 복사했습니다.",Toast.LENGTH_SHORT).show()
-   })
+   snapshotButton=button("권한·BSSID·GPS 1회 스냅샷 복사"){
+    if(snapshotInProgress)return@button
+    snapshotInProgress=true
+    snapshotButton.isEnabled=false
+    snapshotButton.text="스냅샷 수집 중... (최대 8초)"
+    snapshotCancellation=DeveloperDiagnosticsController(this@V1HomeActivity).collectSnapshotAsync(currentInsets){safe->
+     snapshotCancellation=null
+     snapshotInProgress=false
+     if(!isFinishing&&!isDestroyed){
+      val cleaned=LogRedactor.clean(safe)
+      snapshotOutput.text=cleaned
+      (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
+       .setPrimaryClip(ClipData.newPlainText("Masked diagnostics",cleaned))
+      Toast.makeText(this@V1HomeActivity,"마스킹된 스냅샷을 복사했습니다.",Toast.LENGTH_SHORT).show()
+      snapshotButton.isEnabled=true
+      snapshotButton.text="권한·BSSID·GPS 1회 스냅샷 복사"
+     }
+    }
+   }
    snapshotOutput=txt("스냅샷 결과가 여기에 표시됩니다.",11f,0xffcbd5e1.toInt()).apply{typeface=Typeface.MONOSPACE;setPadding(dp(10),dp(10),dp(10),dp(10));background=GradientDrawable().apply{cornerRadius=dp(8).toFloat();setColor(0xff0d1118.toInt())}}
    val outScroll=ScrollView(this@V1HomeActivity).apply{addView(snapshotOutput)}
    addView(outScroll,LinearLayout.LayoutParams(-1,dp(180)))
@@ -201,6 +218,15 @@ class V1HomeActivity:Activity(){
   body.addView(txt("앱 버전 1.0 · Android Framework Views",11f,0xff8290a0.toInt()).apply{setPadding(0,dp(8),0,dp(12))})
  }
  override fun onResume(){super.onResume();if(::pulse.isInitialized)pulse.resumeAnimations()}
- override fun onPause(){if(::pulse.isInitialized)pulse.stop();super.onPause()}
- override fun onDestroy(){if(::pulse.isInitialized)pulse.stop();super.onDestroy()}
+ private fun cancelSnapshotCollection(){
+  snapshotCancellation?.cancel()
+  snapshotCancellation=null
+  snapshotInProgress=false
+  if(::snapshotButton.isInitialized){
+   snapshotButton.isEnabled=true
+   snapshotButton.text="권한·BSSID·GPS 1회 스냅샷 복사"
+  }
+ }
+ override fun onPause(){cancelSnapshotCollection();if(::pulse.isInitialized)pulse.stop();super.onPause()}
+ override fun onDestroy(){cancelSnapshotCollection();if(::pulse.isInitialized)pulse.stop();super.onDestroy()}
 }
