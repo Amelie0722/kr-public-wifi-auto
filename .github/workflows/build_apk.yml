@@ -31,8 +31,56 @@ jobs:
           mkdir -p app/src/main/assets
           cp data/profiles.json app/src/main/assets/profiles.json
 
+      - name: Prepare fixed signing keystore
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_PATH="${{ runner.temp }}/stable-debug.keystore"
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ] && [ -n "$SIGNING_KEYSTORE_PASSWORD" ] && [ -n "$SIGNING_KEY_ALIAS" ] && [ -n "$SIGNING_KEY_PASSWORD" ]; then
+            printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+            if [ -s "$KEYSTORE_PATH" ]; then
+              {
+                echo "SIGNING_MODE=FIXED_KEYSTORE"
+                echo "SIGNING_KEYSTORE_PATH=$KEYSTORE_PATH"
+                echo "SIGNING_KEYSTORE_PASSWORD=$SIGNING_KEYSTORE_PASSWORD"
+                echo "SIGNING_KEY_ALIAS=$SIGNING_KEY_ALIAS"
+                echo "SIGNING_KEY_PASSWORD=$SIGNING_KEY_PASSWORD"
+              } >> "$GITHUB_ENV"
+              echo "SIGNING_MODE=FIXED_KEYSTORE" >> "$GITHUB_STEP_SUMMARY"
+            else
+              rm -f "$KEYSTORE_PATH"
+              echo "SIGNING_MODE=EPHEMERAL_DEBUG_FALLBACK" >> "$GITHUB_ENV"
+              echo "SIGNING_MODE=EPHEMERAL_DEBUG_FALLBACK" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            echo "SIGNING_MODE=EPHEMERAL_DEBUG_FALLBACK" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=EPHEMERAL_DEBUG_FALLBACK" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Assemble debug APK
+        env:
+          APP_VERSION_CODE: ${{ 100 + github.run_number }}
+          APP_VERSION_NAME: 1.0.${{ github.run_number }}
         run: gradle assembleDebug --no-daemon
+
+      - name: Verify APK certificate fingerprint
+        id: certificate
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          FINGERPRINT="$(keytool -printcert -jarfile "$APK_PATH" | awk -F': ' '/SHA256:/{print $2; exit}')"
+          if [ -z "$FINGERPRINT" ]; then
+            echo "APK 인증서 SHA-256 지문 추출 실패"
+            exit 1
+          fi
+          echo "sha256=$FINGERPRINT" >> "$GITHUB_OUTPUT"
+          {
+            echo "### APK 서명 검증"
+            echo "- SIGNING_MODE: $SIGNING_MODE"
+            echo "- Certificate SHA-256: `$FINGERPRINT`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Prepare original APK
         run: cp app/build/outputs/apk/debug/app-debug.apk kr-public-wifi-auto-debug.apk
@@ -40,16 +88,18 @@ jobs:
       - name: Publish Direct APK to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CERT_SHA256: ${{ steps.certificate.outputs.sha256 }}
         run: |
           BUILD_TIME_KST="$(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M:%S KST')"
           SHORT_SHA="$(git rev-parse --short=7 HEAD)"
-          NOTES="$(printf 'Branch: %s\nCommit: %s\nRun: %s\nBuild time: %s' "$GITHUB_REF_NAME" "$SHORT_SHA" "$GITHUB_RUN_NUMBER" "$BUILD_TIME_KST")"
+          RELEASE_TITLE="v1.0.${GITHUB_RUN_NUMBER} (Debug)"
+          NOTES="$(printf 'Branch: %s\nCommit: %s\nRun: %s\nBuild time: %s\nSigning mode: %s\nAPK certificate SHA-256: %s' "$GITHUB_REF_NAME" "$SHORT_SHA" "$GITHUB_RUN_NUMBER" "$BUILD_TIME_KST" "$SIGNING_MODE" "$CERT_SHA256")"
 
           if gh release view latest-debug >/dev/null 2>&1; then
             gh release upload latest-debug kr-public-wifi-auto-debug.apk --clobber
-            gh release edit latest-debug --notes "$NOTES"
+            gh release edit latest-debug --title "$RELEASE_TITLE" --notes "$NOTES"
           else
-            gh release create latest-debug kr-public-wifi-auto-debug.apk --prerelease --title "Latest Debug APK" --notes "$NOTES" --target "${{ github.sha }}"
+            gh release create latest-debug kr-public-wifi-auto-debug.apk --prerelease --title "$RELEASE_TITLE" --notes "$NOTES" --target "${{ github.sha }}"
           fi
 
       - name: Send original APK to Telegram
@@ -111,6 +161,10 @@ jobs:
             echo "- Telegram 전송: $TELEGRAM_RESULT"
             echo "- [Release APK 직접 다운로드]($RELEASE_URL)"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cleanup signing keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/stable-debug.keystore"
 
       - uses: actions/upload-artifact@v4
         with:
