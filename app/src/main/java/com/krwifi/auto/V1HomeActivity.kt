@@ -38,7 +38,7 @@ class V1HomeActivity:Activity(){
  private val log=StringBuilder()
  private val shizuku by lazy{ShizukuBridge{appendLog(it)}}
  private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
- private fun dark()=uiPrefs.getString("theme_mode","auto")?.let{when(it){"light"->false;"dark"->true;else->(resources.configuration.uiMode and 0x30)==0x20}}?:false
+ private fun dark()=if(currentTab=="설정")true else uiPrefs.getString("theme_mode","auto")?.let{when(it){"light"->false;"dark"->true;else->(resources.configuration.uiMode and 0x30)==0x20}}?:false
  private fun txt(s:String,size:Float=14f,color:Int=if(dark())0xfff3f4f6.toInt() else 0xff111827.toInt())=TextView(this@V1HomeActivity).apply{text=s;textSize=size;setTextColor(color)}
  private fun button(s:String,fn:()->Unit)=Button(this).apply{text=s;isAllCaps=false;setOnClickListener{fn()};minHeight=dp(44)}
  private fun card()=LinearLayout(this@V1HomeActivity).apply{orientation=1;setPadding(dp(16),dp(14),dp(16),dp(14));background=GradientDrawable().apply{cornerRadius=dp(16).toFloat();setColor(0xff1c222d.toInt())}}
@@ -100,17 +100,26 @@ class V1HomeActivity:Activity(){
   if(mode=="sunset")return Atmosphere(if(isDark)0xff695365.toInt() else 0xffffbe91.toInt(),if(isDark)0xff414562.toInt() else 0xffcdbedc.toInt(),0xfff59e73.toInt(),false,isDark,isDark)
   return if(isDark)Atmosphere(0xff5e7379.toInt(),0xff7b8d91.toInt(),Color.TRANSPARENT,false,false,true) else Atmosphere(0xfff7f9fc.toInt(),0xffe1eff8.toInt(),0xffbae1f4.toInt(),false,false,false)
  }
+ private fun actualConnectionState():ConnectionVisualState{
+  val info=runCatching{@Suppress("DEPRECATION") (getSystemService(WIFI_SERVICE) as WifiManager).connectionInfo}.getOrNull()?:return ConnectionVisualState.IDLE
+  if(!info.isConnected)return ConnectionVisualState.IDLE
+  val ssid=info.ssid?.trim('"')?.takeIf{it.isNotBlank()&&it!="<unknown ssid>"}?:return ConnectionVisualState.IDLE
+  val profile=profiles.firstOrNull{it.ssid==ssid}
+  return if(profile==null||profile.authType=="OPEN"||profile.tier==4)ConnectionVisualState.OPEN_WARNING else ConnectionVisualState.SECURE_CONNECTED
+ }
  private fun home(){
+  val actual=actualConnectionState()
+  val displayed=previewState?:actual
   val at=resolveAtmosphere()
   horizon=HorizonSkinView(this@V1HomeActivity).apply{atmosphere=at;setSkin(skin);layoutParams=LinearLayout.LayoutParams(-1,dp(300))}
   body.addView(horizon)
   body.addView(txt("주변 공간 대기 중",18f).apply{setPadding(0,dp(10),0,dp(4));setTypeface(typeface,Typeface.BOLD)})
   body.addView(txt("확인된 네트워크가 없으면 연결 상태를 추측하지 않습니다.",12f,0xff8290a0.toInt()))
-  pulse=PulseActionButtonView(this@V1HomeActivity).apply{setState(previewState?:ConnectionVisualState.IDLE);layoutParams=LinearLayout.LayoutParams(-1,dp(164))}
+  pulse=PulseActionButtonView(this@V1HomeActivity).apply{setState(displayed);layoutParams=LinearLayout.LayoutParams(-1,dp(164))}
   pulse.isClickable=true
-  pulse.setOnClickListener{if(previewState==ConnectionVisualState.OPEN_WARNING){Toast.makeText(this,"개방형 네트워크는 보안 주의가 필요합니다.",Toast.LENGTH_LONG).show()}else{showTab("목록")}}
+  pulse.setOnClickListener{if(displayed==ConnectionVisualState.OPEN_WARNING){Toast.makeText(this,"개방형 네트워크는 보안 주의가 필요합니다.",Toast.LENGTH_LONG).show()}else{showTab("목록")}}
   body.addView(pulse)
-  body.addView(txt(if((previewState?:ConnectionVisualState.IDLE)==ConnectionVisualState.OPEN_WARNING)"보안 주의" else "연결 상태는 실제 확인 결과만 표시합니다.",14f,if((previewState?:ConnectionVisualState.IDLE)==ConnectionVisualState.OPEN_WARNING)0xfff59e0b.toInt() else 0xff8290a0.toInt()).apply{gravity=Gravity.CENTER})
+  body.addView(txt(if(displayed==ConnectionVisualState.OPEN_WARNING)"보안 주의" else if(displayed==ConnectionVisualState.SECURE_CONNECTED)"안심 연결" else if(displayed==ConnectionVisualState.SCANNING)"주변 네트워크 탐색 중" else "연결 상태는 실제 확인 결과만 표시합니다.",14f,if(displayed==ConnectionVisualState.OPEN_WARNING)0xfff59e0b.toInt() else 0xff8290a0.toInt()).apply{gravity=Gravity.CENTER})
   body.addView(txt("장소 스킨 빠른 선택",13f).apply{setPadding(0,dp(12),0,dp(8))})
   val chips=LinearLayout(this@V1HomeActivity).apply{orientation=LinearLayout.HORIZONTAL}
   listOf("KTX" to "rail","지하철" to "subway","카페" to "cafe","공항" to "airport").forEach{(label,id)->chips.addView(chip(label,skin.id==id){skin=VenueSkinPresets.all.first{it.id==id};showTab("홈")},LinearLayout.LayoutParams(0,dp(44),1f))}
