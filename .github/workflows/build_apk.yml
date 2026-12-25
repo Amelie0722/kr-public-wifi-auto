@@ -1,0 +1,204 @@
+name: Build debug APK
+on: [push, workflow_dispatch]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Validate database
+        run: python3 scripts/validate_profiles.py
+
+      - name: Embed database
+        run: |
+          mkdir -p app/src/main/assets
+          cp data/profiles.json app/src/main/assets/profiles.json
+
+      - name: Prepare fixed signing keystore
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_PATH="${{ runner.temp }}/stable-debug.keystore"
+          status() {
+            if [ -n "$2" ]; then
+              printf '%s=SET\n' "$1"
+            else
+              printf '%s=MISSING\n' "$1"
+            fi
+          }
+          status SIGNING_KEYSTORE_BASE64 "$SIGNING_KEYSTORE_BASE64"
+          status SIGNING_KEYSTORE_PASSWORD "$SIGNING_KEYSTORE_PASSWORD"
+          status SIGNING_KEY_ALIAS "$SIGNING_KEY_ALIAS"
+          status SIGNING_KEY_PASSWORD "$SIGNING_KEY_PASSWORD"
+
+          SIGNING_MODE="EPHEMERAL_DEBUG_FALLBACK"
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ] && [ -n "$SIGNING_KEYSTORE_PASSWORD" ] && [ -n "$SIGNING_KEY_ALIAS" ] && [ -n "$SIGNING_KEY_PASSWORD" ]; then
+            if printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode 2>/dev/null > "$KEYSTORE_PATH" && [ -s "$KEYSTORE_PATH" ]; then
+              SIGNING_MODE="FIXED_KEYSTORE"
+              {
+                echo "SIGNING_KEYSTORE_PATH=$KEYSTORE_PATH"
+                echo "SIGNING_KEYSTORE_PASSWORD=$SIGNING_KEYSTORE_PASSWORD"
+                echo "SIGNING_KEY_ALIAS=$SIGNING_KEY_ALIAS"
+                echo "SIGNING_KEY_PASSWORD=$SIGNING_KEY_PASSWORD"
+              } >> "$GITHUB_ENV"
+            else
+              rm -f "$KEYSTORE_PATH"
+              echo "Keystore decode/validation failed; using ephemeral debug signing."
+            fi
+          else
+            rm -f "$KEYSTORE_PATH"
+          fi
+
+          echo "SIGNING_MODE=$SIGNING_MODE"
+          echo "SIGNING_MODE=$SIGNING_MODE" >> "$GITHUB_ENV"
+          echo "SIGNING_MODE=$SIGNING_MODE" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Assemble debug APK
+        run: |
+          APP_VERSION_CODE="$((100 + GITHUB_RUN_NUMBER))" \
+          APP_VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}" \
+          gradle assembleDebug --no-daemon
+
+      - name: Verify APK certificate fingerprint
+        id: certificate
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT/build-tools" ]; then
+            echo "Android SDK build-tools 디렉터리를 찾을 수 없습니다."
+            exit 1
+          fi
+
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner -print 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "Android SDK build-tools에서 실행 가능한 apksigner를 찾지 못했습니다."
+            exit 1
+          fi
+
+          VERIFY_OUTPUT="$("$APKSIGNER" verify --print-certs "$APK_PATH" 2>&1)" || {
+            echo "apksigner APK 서명 검증 실패:"
+            printf '%s\n' "$VERIFY_OUTPUT"
+            exit 1
+          }
+          FINGERPRINT="$(python3 -c 'import re,sys; m=re.search(r"certificate\s+SHA-256\s+digest\s*:\s*([0-9a-fA-F:\s]{64,})", sys.stdin.read(), re.I); s=re.sub(r"[^0-9a-fA-F]", "", m.group(1)).lower() if m else ""; print(s if len(s) == 64 else "")' <<< "$VERIFY_OUTPUT")"
+          if ! [[ "$FINGERPRINT" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "apksigner 출력에서 certificate SHA-256 digest 추출 실패:"
+            printf '%s\n' "$VERIFY_OUTPUT"
+            exit 1
+          fi
+          echo "sha256=$FINGERPRINT" >> "$GITHUB_OUTPUT"
+          {
+            echo "### APK 서명 검증"
+            echo "- SIGNING_MODE: $SIGNING_MODE"
+            echo "- Certificate SHA-256: `$FINGERPRINT`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Prepare original APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk kr-public-wifi-auto-debug.apk
+
+      - name: Publish Direct APK to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CERT_SHA256: ${{ steps.certificate.outputs.sha256 }}
+        run: |
+          BUILD_TIME_KST="$(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M:%S KST')"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          RELEASE_TITLE="v1.0.${GITHUB_RUN_NUMBER} (Debug)"
+          NOTES="$(printf 'Branch: %s\nCommit: %s\nRun: %s\nBuild time: %s\nSigning mode: %s\nAPK certificate SHA-256: %s' "$GITHUB_REF_NAME" "$SHORT_SHA" "$GITHUB_RUN_NUMBER" "$BUILD_TIME_KST" "$SIGNING_MODE" "$CERT_SHA256")"
+
+          if gh release view latest-debug >/dev/null 2>&1; then
+            gh release upload latest-debug kr-public-wifi-auto-debug.apk --clobber
+            gh release edit latest-debug --title "$RELEASE_TITLE" --notes "$NOTES"
+          else
+            gh release create latest-debug kr-public-wifi-auto-debug.apk --prerelease --title "$RELEASE_TITLE" --notes "$NOTES" --target "${{ github.sha }}"
+          fi
+
+      - name: Send original APK to Telegram
+        id: telegram
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RELEASE_URL: https://github.com/${{ github.repository }}/releases/tag/latest-debug
+        run: |
+          if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "Telegram secrets 미설정으로 전송 생략"
+            exit 0
+          fi
+
+          BUILD_TIME_KST="$(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M:%S KST')"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          CAPTION="$(printf 'kr-public-wifi-auto\nBranch: %s\nCommit: %s\nRun: %s\nBuild time: %s\nRelease: %s' "$GITHUB_REF_NAME" "$SHORT_SHA" "$GITHUB_RUN_NUMBER" "$BUILD_TIME_KST" "$RELEASE_URL")"
+          RESPONSE_FILE="$(mktemp)"
+          HTTP_CODE="$(curl --silent --output "$RESPONSE_FILE" --write-out '%{http_code}' \
+            --request POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
+            --form "chat_id=${TELEGRAM_CHAT_ID}" \
+            --form "document=@kr-public-wifi-auto-debug.apk" \
+            --form-string "caption=$CAPTION" 2>/dev/null)" || {
+              rm -f "$RESPONSE_FILE"
+              echo "Telegram API 요청 실패"
+              exit 1
+            }
+
+          if [ "$HTTP_CODE" != "200" ] || ! jq -e '.ok == true' "$RESPONSE_FILE" >/dev/null 2>&1; then
+            rm -f "$RESPONSE_FILE"
+            echo "Telegram API 응답 검증 실패 (HTTP $HTTP_CODE)"
+            exit 1
+          fi
+
+          rm -f "$RESPONSE_FILE"
+          echo "Telegram APK 원본 전송 성공"
+
+      - name: Write delivery summary
+        if: always()
+        env:
+          TELEGRAM_OUTCOME: ${{ steps.telegram.outcome }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RELEASE_URL: https://github.com/${{ github.repository }}/releases/download/latest-debug/kr-public-wifi-auto-debug.apk
+        run: |
+          if [ "$TELEGRAM_OUTCOME" = "success" ]; then
+            if [ -z "$TELEGRAM_BOT_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+              TELEGRAM_RESULT="생략 (Telegram secrets 미설정)"
+            else
+              TELEGRAM_RESULT="성공"
+            fi
+          else
+            TELEGRAM_RESULT="실패"
+          fi
+
+          {
+            echo "### APK 배포 결과"
+            echo "- Telegram 전송: $TELEGRAM_RESULT"
+            echo "- [Release APK 직접 다운로드]($RELEASE_URL)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cleanup signing keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/stable-debug.keystore"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kr-public-wifi-auto-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
