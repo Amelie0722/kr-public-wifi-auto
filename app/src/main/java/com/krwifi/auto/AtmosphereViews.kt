@@ -102,3 +102,36 @@ class GlassDockView(context:Context):LinearLayout(context) {
  fun applyTheme(dark:Boolean){background=GradientDrawable().apply{shape=GradientDrawable.RECTANGLE;cornerRadius=30f*resources.displayMetrics.density;setColor(if(dark)0xd91b2430.toInt() else 0xbfffffff.toInt());setStroke(resources.displayMetrics.density.toInt().coerceAtLeast(1),if(dark)0x557b8d9a else 0x66ffffff)}}
 }
 
+
+
+class PulseActionButtonView(context:Context):View(context) {
+ var state=ConnectionVisualState.IDLE;private set
+ private val p=Paint(Paint.ANTI_ALIAS_FLAG);private var phase=0f;private var burst=0f
+ private var animator:ValueAnimator?=null;private var burstAnimator:ValueAnimator?=null
+ private val density=resources.displayMetrics.density
+ fun setState(next:ConnectionVisualState){
+  if(state==next)return
+  stop();state=next;phase=0f;burst=0f
+  when(next){
+   ConnectionVisualState.IDLE->{}
+   ConnectionVisualState.SCANNING->animate(1300L,true)
+   ConnectionVisualState.SECURE_CONNECTED->{animate(2000L,true);burstAnimator=ValueAnimator.ofFloat(0f,1f).apply{duration=300;addUpdateListener{burst=it.animatedValue as Float;invalidate()};start()}}
+   ConnectionVisualState.OPEN_WARNING->{}
+  };invalidate()
+ }
+ private fun animate(duration:Long,repeat:Boolean){animator=ValueAnimator.ofFloat(0f,1f).apply{this.duration=duration;repeatCount=if(repeat)ValueAnimator.INFINITE else 0;interpolator=LinearInterpolator();addUpdateListener{phase=it.animatedValue as Float;invalidate()};start()}}
+ fun stop(){animator?.let{it.cancel();it.removeAllUpdateListeners();it.removeAllListeners()};animator=null;burstAnimator?.let{it.cancel();it.removeAllUpdateListeners();it.removeAllListeners()};burstAnimator=null}
+ override fun onDraw(c:Canvas){
+  super.onDraw(c);val cx=width/2f;val cy=height/2f;val r=minOf(width,height)*.31f
+  val accent=when(state){ConnectionVisualState.SECURE_CONNECTED->0xff34d399.toInt();ConnectionVisualState.OPEN_WARNING->0xfff59e0b.toInt();ConnectionVisualState.SCANNING->0xff60a5fa.toInt();else->0xff64748b.toInt()}
+  if(state==ConnectionVisualState.SCANNING){p.style=Paint.Style.STROKE;p.strokeWidth=2.5f*density;for(i in 0..2){val q=(phase+i/3f)%1f;p.alpha=((1f-q)*170).toInt();p.color=accent;c.drawCircle(cx,cy,r+q*38*density,p)}}
+  if(state==ConnectionVisualState.SECURE_CONNECTED){p.style=Paint.Style.STROKE;p.strokeWidth=2*density;p.color=accent;p.alpha=((1f-burst)*180).toInt();c.drawCircle(cx,cy,r+burst*44*density,p)}
+  val breath=if(state==ConnectionVisualState.SECURE_CONNECTED)1f+.035f*((1f-kotlin.math.cos(phase*2*Math.PI))/2f).toFloat() else 1f
+  c.save();c.scale(breath,breath,cx,cy);p.style=Paint.Style.FILL;p.color=accent;p.alpha=if(state==ConnectionVisualState.IDLE)210 else 245;c.drawCircle(cx,cy,r,p)
+  p.color=Color.WHITE;p.textAlign=Paint.Align.CENTER;p.textSize=14f*density;p.typeface=Typeface.create("sans-serif-medium",Typeface.BOLD)
+  val label=when(state){ConnectionVisualState.IDLE->"대기";ConnectionVisualState.SCANNING->"탐색 중";ConnectionVisualState.SECURE_CONNECTED->"안심 연결";ConnectionVisualState.OPEN_WARNING->"보안 주의"}
+  c.drawText(label,cx,cy+5*density,p);c.restore()
+  if(state==ConnectionVisualState.OPEN_WARNING){p.color=accent;p.style=Paint.Style.STROKE;p.strokeWidth=2*density;c.drawCircle(cx,cy,r+8*density,p)}
+ }
+ override fun onDetachedFromWindow(){stop();super.onDetachedFromWindow()}
+}
