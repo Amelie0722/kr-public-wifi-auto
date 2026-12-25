@@ -1,0 +1,28 @@
+{
+  "sources": [
+    {
+      "id": "national-standard",
+      "url": "https://www.data.go.kr/data/15013116/standard.do",
+      "kind": "html",
+      "authority": "행정안전부/공공데이터포털"
+    },
+    {
+      "id": "national-csv",
+      "url": "https://file.localdata.go.kr/file/free_wifi_info/info",
+      "kind": "csv",
+      "authority": "행정안전부"
+    },
+    {
+      "id": "seoul-wifi",
+      "url": "https://news.seoul.go.kr/gov/archives/516134",
+      "kind": "html",
+      "authority": "서울특별시"
+    },
+    {
+      "id": "android-suggestion",
+      "url": "https://developer.android.com/develop/connectivity/wifi/wifi-suggest",
+      "kind": "html",
+      "authority": "Android Developers"
+    }
+  ]
+}
