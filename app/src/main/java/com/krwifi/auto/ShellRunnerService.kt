@@ -16,18 +16,22 @@ class ShellRunnerService:IShellRunner.Stub() {
   a.join(500);b.join(500)
   return "EXIT="+p.exitValue()+"\nSTDOUT:\n"+out.toString("UTF-8")+"\nSTDERR:\n"+err.toString("UTF-8")
  }
- override fun probeTofu():String=try {
-  val binder=Class.forName("android.os.ServiceManager").getDeclaredMethod("getService",String::class.java).invoke(null,"wifi") as IBinder
-  val wrapper=Class.forName("rikka.shizuku.ShizukuBinderWrapper").getConstructor(IBinder::class.java).newInstance(binder) as IBinder
-  val stub=Class.forName("android.net.wifi.IWifiManager\$Stub")
-  val wifi=stub.getMethod("asInterface",IBinder::class.java).invoke(null,wrapper)
-  val config=WifiConfiguration().apply {
-   SSID="\"PublicWiFi Secure\"";allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA_EAP);allowedKeyManagement.set(WifiConfiguration.KeyMgmt.IEEE8021X)
-   enterpriseConfig=WifiEnterpriseConfig().apply{eapMethod=WifiEnterpriseConfig.Eap.PEAP;phase2Method=WifiEnterpriseConfig.Phase2.MSCHAPV2;identity="wifi";password="wifi";enableTrustOnFirstUse(true)}
-  }
-  val m=wifi.javaClass.methods.firstOrNull{it.name=="addOrUpdateNetwork"&&it.parameterTypes.firstOrNull()==WifiConfiguration::class.java}?:throw NoSuchMethodException("addOrUpdateNetwork")
-  val args=m.parameterTypes.mapIndexed{i,t->when{i==0->config;t==String::class.java->"com.krwifi.auto";t==Int::class.javaPrimitiveType->0;else->null}}.toTypedArray()
-  val result=m.invoke(wifi,*args) as? Int?:throw IllegalStateException("addOrUpdateNetwork returned non-Int")
-  "TOFU REFLECTION RESULT: "+result
- }catch(e:Throwable){val x=(e as? java.lang.reflect.InvocationTargetException)?.targetException?:e;"TOFU REFLECTION ERROR: "+x.javaClass.name+": "+x.message}
+ override fun probeTofu():String {
+  var signatures="unavailable"
+  return try {
+   val binder=Class.forName("android.os.ServiceManager").getDeclaredMethod("getService",String::class.java).invoke(null,"wifi") as? IBinder?:throw IllegalStateException("wifi binder null")
+   val stub=Class.forName("android.net.wifi.IWifiManager\$Stub")
+   val wifi=stub.getMethod("asInterface",IBinder::class.java).invoke(null,binder)
+   val config=WifiConfiguration().apply {
+    SSID="\"PublicWiFi Secure\"";allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA_EAP);allowedKeyManagement.set(WifiConfiguration.KeyMgmt.IEEE8021X)
+    enterpriseConfig=WifiEnterpriseConfig().apply{eapMethod=WifiEnterpriseConfig.Eap.PEAP;phase2Method=WifiEnterpriseConfig.Phase2.MSCHAPV2;identity="wifi";password="wifi";enableTrustOnFirstUse(true)}
+   }
+   val methods=wifi.javaClass.declaredMethods.filter{it.name=="addOrUpdateNetwork"}
+   signatures=methods.joinToString(" || "){it.toGenericString()}
+   val m=methods.firstOrNull{it.parameterTypes.firstOrNull()==WifiConfiguration::class.java&&it.parameterTypes.any{t->t==String::class.java}}?:throw NoSuchMethodException("addOrUpdateNetwork overload missing")
+   val args=m.parameterTypes.mapIndexed{i,t->when{i==0->config;t==String::class.java->"com.android.shell";t==Int::class.javaPrimitiveType->0;t==Long::class.javaPrimitiveType->0L;t==Boolean::class.javaPrimitiveType->false;t==Float::class.javaPrimitiveType->0f;t==Double::class.javaPrimitiveType->0.0;t==Short::class.javaPrimitiveType->0.toShort();t==Byte::class.javaPrimitiveType->0.toByte();t==Char::class.javaPrimitiveType->'\\u0000';else->null}}.toTypedArray()
+   val result=m.invoke(wifi,*args) as? Int?:throw IllegalStateException("addOrUpdateNetwork returned non-Int")
+   "TOFU REFLECTION RESULT: "+result+"; signatures="+signatures
+  }catch(e:Throwable){val x=(e as? java.lang.reflect.InvocationTargetException)?.targetException?:e;"TOFU REFLECTION ERROR: "+x.javaClass.name+": "+x.message+"; signatures="+signatures}
+ }
 }

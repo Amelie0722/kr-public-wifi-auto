@@ -95,7 +95,9 @@ class MainActivity:Activity(){
   log("ENV model="+Build.MODEL+" release="+Build.VERSION.RELEASE+" sdk="+Build.VERSION.SDK_INT+" shizuku="+shizuku.status())
   if(!shizuku.alive()||!shizuku.permitted()){log("Shizuku 연결/권한 필요");shizuku.request();return}
   if(shizuku.connect())Thread{
-   Thread.sleep(1000)
+   val deadline=System.currentTimeMillis()+3000L
+   while(!shizuku.ready()&&System.currentTimeMillis()<deadline)Thread.sleep(100)
+   if(!shizuku.ready()){log("Shizuku UserService 연결 대기 시간 초과(3초)");return@Thread}
    val help=shizuku.exec("cmd","wifi","help")
    log("3A cmd wifi help: "+LogRedactor.clean(help))
    log("3B status: "+shizuku.exec("cmd","wifi","status"))
@@ -111,7 +113,7 @@ class MainActivity:Activity(){
    }
    if(shizuku.containsSsid(networks,"PublicWiFi Secure"))log("3D SKIP: 기존 PublicWiFi Secure 저장본 존재(추가/삭제 모두 SKIP)")
    else log("3D reflection: "+shizuku.tofu())
-   shizuku.exec("dumpsys","wifi").lineSequence().filter{(it.contains("PublicWiFi Secure",true)||it.contains("Seoul_Secure",true))&&listOf("Domain","AltSubjectMatch","EapMethod","Phase2").any{k->it.contains(k,true)}}.take(30).forEach{log("1C "+LogRedactor.clean(it))}
+   log(shizuku.domainClues())
   }.start()
  }
  private fun cleanupAll(){AccessibilityProbe.disarm("cleanup");domainProbe.cleanup();shizuku.cleanup();val receipt=LogRedactor.clean(logText.toString());(getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Bypass receipt",receipt));Toast.makeText(this,"마스킹 로그 복사 완료",Toast.LENGTH_LONG).show()}

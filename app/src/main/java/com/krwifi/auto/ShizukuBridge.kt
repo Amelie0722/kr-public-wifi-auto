@@ -1,5 +1,8 @@
 package com.krwifi.auto
 import android.content.ComponentName
+import android.net.wifi.WifiConfiguration
+import android.net.wifi.WifiEnterpriseConfig
+import android.os.IBinder
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
@@ -25,22 +28,54 @@ class ShizukuBridge(private val log:(String)->Unit) {
  fun addKtxNetwork(help:String,password:String):String {
   if(password.isBlank())return "3C SKIP: effectivePassword 비어 있음"
   val line=help.lineSequence().firstOrNull{it.contains("add-network",true)}?:return "3C SKIP: cmd wifi help에 add-network 없음"
-  val grammar=Regex("""add-network\s+<ssid>\s+(?:open\|owe\|wpa2\|wpa3|wpa2)\s+\[?<passphrase>\]?""",RegexOption.IGNORE_CASE)
-  if(!grammar.containsMatchIn(line))return "3C SKIP: add-network 인자 형식 미검증: "+LogRedactor.clean(line)
+  if(!Regex("""\bwpa2\b""",RegexOption.IGNORE_CASE).containsMatchIn(line))return "3C SKIP: add-network 도움말에 wpa2 미확인: "+LogRedactor.clean(line)
   val before=exec("cmd","wifi","list-networks")
   if(containsSsid(before,"KTX_WiFi"))return "3C SKIP: 기존 KTX_WiFi 저장본 존재(추가/삭제 모두 제외)"
   val add=exec("cmd","wifi","add-network","KTX_WiFi","wpa2",password)
   val after=exec("cmd","wifi","list-networks")
-  val id=parseId(after,"KTX_WiFi")?.takeIf{candidate->before.lineSequence().none{networkId(it)==candidate}}
-      ?:Regex("(?i)(?:network(?:\\s+id)?|id)\\s*[:=#]?\\s*(\\d+)").find(add)?.groupValues?.get(1)?.toIntOrNull()
+  val beforeIds=before.lineSequence().mapNotNull(::networkId).toSet()
+  val id=parseId(after,"KTX_WiFi")?.takeIf{candidate->candidate !in beforeIds}
   if(id!=null&&id>=0){track(id,"3C");return "3C add-network 결과="+add.take(240)+"; networkId="+id}
   return "3C ERROR: 추가 명령 후 networkId 차분 추출 실패; add="+add.take(240)+"; after="+LogRedactor.clean(after)
  }
+ fun ready():Boolean=runner!=null
  fun tofu():String {
-  val result=try{runner?.probeTofu()?:"SKIP: UserService 미연결"}catch(e:Throwable){"TOFU REFLECTION ERROR: "+e.javaClass.name+": "+e.message}
-  val id=Regex("TOFU REFLECTION RESULT:\\s*(-?\\d+)").find(result)?.groupValues?.get(1)?.toIntOrNull()
-  if(id!=null&&id>=0)track(id,"3D") else if(result.contains("ERROR",true))log("3D 추적 제외: "+result) else log("3D networkId 음수/판독 불가: "+result)
-  return LogRedactor.clean(result)
+  val remote=try{runner?.probeTofu()?:"SKIP: UserService 미연결"}catch(e:Throwable){"TOFU REMOTE ERROR: "+e.javaClass.name+": "+e.message}
+  val remoteId=Regex("TOFU REFLECTION RESULT:\\s*(-?\\d+)").find(remote)?.groupValues?.get(1)?.toIntOrNull()
+  if(remoteId!=null&&remoteId>=0){track(remoteId,"3D-remote");return LogRedactor.clean(remote)}
+  val fallback=if(alive())probeTofuInApp() else "TOFU APP FALLBACK SKIP: Shizuku binder unavailable"
+  val appId=Regex("TOFU APP RESULT:\\s*(-?\\d+)").find(fallback)?.groupValues?.get(1)?.toIntOrNull()
+  if(appId!=null&&appId>=0)track(appId,"3D-app") else log("3D 추적 제외: remote="+remote+"; app="+fallback)
+  return LogRedactor.clean(remote+"\n"+fallback)
+ }
+ private fun probeTofuInApp():String {
+  var signatures="unavailable"
+  return try{
+   val binder=Class.forName("android.os.ServiceManager").getDeclaredMethod("getService",String::class.java).invoke(null,"wifi") as? IBinder?:throw IllegalStateException("wifi binder null")
+   val wrapper=Class.forName("rikka.shizuku.ShizukuBinderWrapper").getConstructor(IBinder::class.java).newInstance(binder) as IBinder
+   val stub=Class.forName("android.net.wifi.IWifiManager\$Stub")
+   val wifi=stub.getMethod("asInterface",IBinder::class.java).invoke(null,wrapper)
+   val config=WifiConfiguration().apply{SSID="\"PublicWiFi Secure\"";allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA_EAP);allowedKeyManagement.set(WifiConfiguration.KeyMgmt.IEEE8021X);enterpriseConfig=WifiEnterpriseConfig().apply{eapMethod=WifiEnterpriseConfig.Eap.PEAP;phase2Method=WifiEnterpriseConfig.Phase2.MSCHAPV2;identity="wifi";password="wifi";enableTrustOnFirstUse(true)}}
+   val methods=wifi.javaClass.declaredMethods.filter{it.name=="addOrUpdateNetwork"}
+   signatures=methods.joinToString(" || "){it.toGenericString()}
+   val m=methods.firstOrNull{it.parameterTypes.firstOrNull()==WifiConfiguration::class.java&&it.parameterTypes.any{t->t==String::class.java}}?:throw NoSuchMethodException("addOrUpdateNetwork overload missing")
+   val args=m.parameterTypes.mapIndexed{i,t->when{i==0->config;t==String::class.java->"com.android.shell";t==Int::class.javaPrimitiveType->0;t==Long::class.javaPrimitiveType->0L;t==Boolean::class.javaPrimitiveType->false;t==Float::class.javaPrimitiveType->0f;t==Double::class.javaPrimitiveType->0.0;t==Short::class.javaPrimitiveType->0.toShort();t==Byte::class.javaPrimitiveType->0.toByte();t==Char::class.javaPrimitiveType->'\\u0000';else->null}}.toTypedArray()
+   val result=m.invoke(wifi,*args) as? Int?:throw IllegalStateException("non-Int result")
+   "TOFU APP RESULT: "+result+"; signatures="+signatures
+  }catch(e:Throwable){val x=(e as? java.lang.reflect.InvocationTargetException)?.targetException?:e;"TOFU APP ERROR: "+x.javaClass.name+": "+x.message+"; signatures="+signatures}
+ }
+ fun domainClues():String {
+  val raw=exec("dumpsys","wifi")
+  val targets=setOf("SEOUL_Secure","PublicWiFi Secure")
+  val keys=listOf("SSID","EapMethod","Phase2","DomainSuffixMatch","AltSubjectMatch","CaPath","CaCertificate","TrustOnFirstUse","ServerCertificate")
+  var active=false
+  val lines=raw.lineSequence().filter{line->
+   if(Regex("""(?i)WifiConfiguration|Network\s*\{""").containsMatchIn(line))active=false
+   val match=Regex("""(?i)SSID\s*[:=]\s*["']?([^"',}]+)""").find(line)
+   if(match!=null)active=targets.any{it.equals(match.groupValues[1].trim(),true)}
+   active&&keys.any{line.contains(it,true)}&&!Regex("""(?i)(password|identity|anonymousIdentity|mac|bssid|preSharedKey)""").containsMatchIn(line)
+  }.map{LogRedactor.clean(it)}.take(60).toList()
+  return "1C domain clues:\n"+lines.joinToString("\n")
  }
  fun cleanup(){
   val ids=synchronized(this){createdNetworkIds.toList().also{createdNetworkIds.clear()}}
