@@ -128,7 +128,7 @@ class V1HomeActivity:Activity(){
     addView(button(action){
      when(mode){
       0->{selected.add(p.id);prefs.edit().putStringSet("selected",selected).apply();Toast.makeText(this@V1HomeActivity,"선택 저장 완료. 설정에서 기존 동기화 화면을 열어 실행하세요.",Toast.LENGTH_LONG).show()}
-      1->{val raw="SSID=${p.ssid}\npassword=${p.effectivePassword().orEmpty()}";val safe=LogRedactor.clean(raw);(getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Wi-Fi 접속 정보",safe));Toast.makeText(this@V1HomeActivity,"마스킹 정책을 적용해 복사했습니다.",Toast.LENGTH_SHORT).show()}
+      1->{val safe=LogRedactor.clean(p.effectivePassword().orEmpty());(getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Wi-Fi 접속 정보",safe));Toast.makeText(this@V1HomeActivity,"마스킹 정책을 적용해 복사했습니다.",Toast.LENGTH_SHORT).show()}
       else->{previewState=ConnectionVisualState.OPEN_WARNING;showTab("홈")}
      }
     })
