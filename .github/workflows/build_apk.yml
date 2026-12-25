@@ -100,9 +100,9 @@ jobs:
             printf '%s\n' "$VERIFY_OUTPUT"
             exit 1
           }
-          FINGERPRINT="$(printf '%s\n' "$VERIFY_OUTPUT" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print $2; exit}')"
-          if [ -z "$FINGERPRINT" ]; then
-            echo "apksigner 출력에서 Signer #1 certificate SHA-256 digest 추출 실패:"
+          FINGERPRINT="$(python3 -c 'import re,sys; m=re.search(r"certificate\\s+SHA-256\\s+digest\\s*:\\s*([0-9a-fA-F:\\s]{64,})", sys.stdin.read(), re.I); s=re.sub(r"[^0-9a-fA-F]", "", m.group(1)).lower() if m else ""; print(s if len(s) == 64 else "")' <<< "$VERIFY_OUTPUT")"
+          if ! [[ "$FINGERPRINT" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "apksigner 출력에서 certificate SHA-256 digest 추출 실패:"
             printf '%s\n' "$VERIFY_OUTPUT"
             exit 1
           fi
