@@ -119,7 +119,22 @@ class V1HomeActivity:Activity(){
   body.addView(txt("확인된 네트워크가 없으면 연결 상태를 추측하지 않습니다.",12f,0xff8290a0.toInt()))
   pulse=PulseActionButtonView(this@V1HomeActivity).apply{setState(displayed);layoutParams=LinearLayout.LayoutParams(-1,dp(164))}
   pulse.isClickable=true
-  pulse.setOnClickListener{if(displayed==ConnectionVisualState.OPEN_WARNING){Toast.makeText(this,"개방형 네트워크는 보안 주의가 필요합니다.",Toast.LENGTH_LONG).show()}else{showTab("목록")}}
+  pulse.setOnClickListener{
+    if(displayed==ConnectionVisualState.OPEN_WARNING){Toast.makeText(this@V1HomeActivity,"개방형 또는 미등록 네트워크입니다. 보안 주의를 확인하세요.",Toast.LENGTH_LONG).show()}
+    else{
+     previewState=null;pulse.setState(ConnectionVisualState.SCANNING)
+     val chosen=selected.toSet()
+     Thread{
+      val result=runCatching{WifiEngine(this@V1HomeActivity){appendLog(it)}.sync(profiles,chosen)}
+      runOnUiThread{
+       if(!isFinishing){
+        val live=actualConnectionState();pulse.setState(live)
+        Toast.makeText(this@V1HomeActivity,if(result.isSuccess)"연결 제안 처리 완료: ${result.getOrDefault(0)}개 · 실제 연결 상태를 확인하세요." else "연결 제안 처리 실패",Toast.LENGTH_LONG).show()
+       }
+      }
+     }.start()
+    }
+   }
   body.addView(pulse)
   body.addView(txt(if(displayed==ConnectionVisualState.OPEN_WARNING)"보안 주의" else if(displayed==ConnectionVisualState.SECURE_CONNECTED)"안심 연결" else if(displayed==ConnectionVisualState.SCANNING)"주변 네트워크 탐색 중" else "연결 상태는 실제 확인 결과만 표시합니다.",14f,if(displayed==ConnectionVisualState.OPEN_WARNING)0xfff59e0b.toInt() else 0xff8290a0.toInt()).apply{gravity=Gravity.CENTER})
   body.addView(txt("장소 스킨 빠른 선택",13f).apply{setPadding(0,dp(12),0,dp(8))})
