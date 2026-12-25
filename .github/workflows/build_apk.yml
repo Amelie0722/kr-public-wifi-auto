@@ -1,7 +1,7 @@
 name: Build debug APK
 on: [push, workflow_dispatch]
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -25,6 +25,28 @@ jobs:
           cp data/profiles.json app/src/main/assets/profiles.json
       - name: Assemble debug APK
         run: gradle assembleDebug --no-daemon
+      - name: Publish Direct APK to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk kr-public-wifi-auto-debug.apk
+
+          BUILD_TIME_KST="$(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M:%S KST')"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          NOTES="$(printf 'Branch: %s\nCommit: %s\nRun: %s\nBuild time: %s' "$GITHUB_REF_NAME" "$SHORT_SHA" "$GITHUB_RUN_NUMBER" "$BUILD_TIME_KST")"
+
+          if gh release view latest-debug >/dev/null 2>&1; then
+            gh release upload latest-debug kr-public-wifi-auto-debug.apk --clobber
+            gh release edit latest-debug --notes "$NOTES"
+          else
+            gh release create latest-debug kr-public-wifi-auto-debug.apk --prerelease --title "Latest Debug APK" --notes "$NOTES" --target "${{ github.sha }}"
+          fi
+
+          {
+            echo "### Direct APK download"
+            echo "- [APK 1탭 바로받기](https://github.com/Amelie0722/kr-public-wifi-auto/releases/download/latest-debug/kr-public-wifi-auto-debug.apk)"
+            echo "- [Releases 페이지](https://github.com/Amelie0722/kr-public-wifi-auto/releases/tag/latest-debug)"
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: kr-public-wifi-auto-debug-apk
