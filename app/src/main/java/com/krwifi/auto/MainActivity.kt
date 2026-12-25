@@ -20,6 +20,8 @@ class MainActivity:Activity(){
  private var profiles=listOf<Profile>();private val selected=mutableSetOf<String>();private var source="내장";private var version="";private var filter="전체"
  private lateinit var root:LinearLayout;private lateinit var cards:LinearLayout;private lateinit var summary:TextView;private lateinit var console:TextView
  private val logText=StringBuilder()
+ private val tofuProbe by lazy{TofuProbe(this,::log)}
+ private val tofuProbeARequest=8101;private val tofuProbeBRequest=8102
  private fun dp(n:Int)=(n*resources.displayMetrics.density).toInt()
  private fun log(s:String){runOnUiThread{logText.append(s).append('\n');if(::console.isInitialized)console.text=logText.toString();android.util.Log.i("WifiAuto",s)}}
  private fun label(s:String,size:Float=14f,color:Int=0xff0f172a.toInt())=TextView(this).apply{text=s;textSize=size;setTextColor(color)}
@@ -34,6 +36,7 @@ class MainActivity:Activity(){
   val chips=LinearLayout(this);listOf("전체","공공","교통","지자체","카페·매장","개방형").forEach{x->chips.addView(btn(x){filter=x;render()})};body.addView(chips)
   cards=LinearLayout(this).apply{orientation=1};body.addView(cards)
   val logCard=card().apply{setBackgroundColor(0xff0f172a.toInt());addView(label("실시간 판독 로그",13f,Color.WHITE));console=label("",11f,Color.WHITE);addView(console);addView(btn("로그 복사"){val cm=getSystemService(CLIPBOARD_SERVICE) as ClipboardManager;cm.setPrimaryClip(ClipData.newPlainText("Wi-Fi log",logText.toString()))})};body.addView(logCard)
+  body.addView(card().apply{addView(label("[TOFU 원클릭 검증]",16f));addView(btn("[1. KTX 저장팝업]"){runKtxTofuProbe()});addView(btn("[2. 공공EAP TOFU 팝업]"){runTofuPopupProbe()});addView(btn("[3. 공공EAP TOFU 직접등록]"){runTofuDirectProbe()});addView(btn("[테스트 정리 + 로그 복사]"){cleanupTofuAndCopyReceipt()})})
   scroll.addView(body);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
   root.addView(LinearLayout(this).apply{orientation=1;addView(btn("선택 항목 자동연결 동기화 (0개)"){requestSync()}.apply{tag="sync"});addView(btn("전체 제안 해제"){clearSuggestions()})})
   setContentView(root)
@@ -76,6 +79,63 @@ class MainActivity:Activity(){
  private fun updateCount(){root.findViewWithTag<Button>("sync")?.text="선택 항목 자동연결 동기화 (${selected.size}개)"}
  private fun requestSync(){if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES)!=PackageManager.PERMISSION_GRANTED){requestPermissions(arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES),77);return}
   persist();val domains=localDomains();Thread{val n=WifiEngine(this,::log).sync(profiles,selected,domains);log("sync result=$n")}.start()}
- override fun onRequestPermissionsResult(r:Int,p:Array<out String>,g:IntArray){super.onRequestPermissionsResult(r,p,g);if(r==77&&g.firstOrNull()==PackageManager.PERMISSION_GRANTED)requestSync()else log("NEARBY_WIFI_DEVICES denied")}
+ override fun onRequestPermissionsResult(r:Int,p:Array<out String>,g:IntArray){
+  super.onRequestPermissionsResult(r,p,g)
+  if(r==78){if(g.firstOrNull()==PackageManager.PERMISSION_GRANTED){log("Probe C permission granted");runTofuDirectProbe()}else log("Probe C NEARBY_WIFI_DEVICES denied");return}
+  if(r==77&&g.firstOrNull()==PackageManager.PERMISSION_GRANTED)requestSync()else if(r==77)log("NEARBY_WIFI_DEVICES denied")
+ }
+
+ @Suppress("DEPRECATION")
+ private fun launchTofuAddNetworks(suggestion:android.net.wifi.WifiNetworkSuggestion,requestCode:Int,probe:String){
+  try{
+   val intent=Intent(Settings.ACTION_WIFI_ADD_NETWORKS).putParcelableArrayListExtra(Settings.EXTRA_WIFI_NETWORK_LIST,arrayListOf(suggestion))
+   startActivityForResult(intent,requestCode);log("$probe: ACTION_WIFI_ADD_NETWORKS launched")
+  }catch(e:Throwable){log("$probe launch failed: ${e.javaClass.simpleName}: ${e.message}")}
+ }
+ private fun runKtxTofuProbe(){
+  try{
+   val ktxPw=profiles.firstOrNull{it.ssid=="KTX_WiFi"}?.effectivePassword()
+   if(ktxPw.isNullOrBlank()){log("Probe A aborted: KTX_WiFi Profile/monthly password unavailable");return}
+   val suggestion=tofuProbe.createKtxSuggestion(ktxPw)?:return
+   launchTofuAddNetworks(suggestion,tofuProbeARequest,"Probe A")
+  }catch(e:Throwable){log("Probe A failed: ${e.javaClass.simpleName}: ${e.message}")}
+ }
+ private fun runTofuPopupProbe(){
+  try{val suggestion=tofuProbe.createTofuSuggestion()?:return;launchTofuAddNetworks(suggestion,tofuProbeBRequest,"Probe B")}
+  catch(e:Throwable){log("Probe B failed: ${e.javaClass.simpleName}: ${e.message}")}
+ }
+ private fun runTofuDirectProbe(){
+  try{
+   if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES)!=PackageManager.PERMISSION_GRANTED){
+    requestPermissions(arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES),78);log("Probe C waiting for NEARBY_WIFI_DEVICES permission");return
+   }
+   tofuProbe.addTofuSuggestionDirectly()
+  }catch(e:Throwable){log("Probe C failed: ${e.javaClass.simpleName}: ${e.message}")}
+ }
+ private fun cleanupTofuAndCopyReceipt(){
+  try{
+   tofuProbe.removeProbeCOnly()
+   val receipt="=== TOFU Probe Receipt ===\\nModel/API and probe logs\\n"+logText.toString()
+   val cm=getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+   cm.setPrimaryClip(ClipData.newPlainText("TOFU validation receipt",receipt))
+   Toast.makeText(this,"Probe C 정리 시도 및 검증 로그 복사 완료",Toast.LENGTH_LONG).show()
+   log("TOFU receipt copied to clipboard")
+  }catch(e:Throwable){log("TOFU cleanup/receipt failed: ${e.javaClass.simpleName}: ${e.message}")}
+ }
+ @Suppress("DEPRECATION")
+ override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
+  super.onActivityResult(requestCode,resultCode,data)
+  if(requestCode!=tofuProbeARequest&&requestCode!=tofuProbeBRequest)return
+  val probe=if(requestCode==tofuProbeARequest)"Probe A" else "Probe B"
+  log("$probe activity resultCode=$resultCode (${if(resultCode==Activity.RESULT_OK)"RESULT_OK" else if(resultCode==Activity.RESULT_CANCELED)"RESULT_CANCELED" else "OTHER"})")
+  try{
+   val results=data?.getIntegerArrayListExtra(Settings.EXTRA_WIFI_NETWORK_RESULT_LIST)
+   if(results.isNullOrEmpty()){log("$probe result list missing or empty");return}
+   results.forEachIndexed{index,code->
+    val name=when(code){0->"SUCCESS";1->"FAILED";2->"ALREADY_EXISTS";else->"UNKNOWN"}
+    log("$probe networkResult[$index]=$code ($name)")
+   }
+  }catch(e:Throwable){log("$probe result parsing failed: ${e.javaClass.simpleName}: ${e.message}")}
+ }
  private fun clearSuggestions(){try{val wm=getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager;val result=wm.removeNetworkSuggestions(emptyList());log("remove app suggestions status=$result")}catch(e:Throwable){log("remove failed: ${e.message}")}}
 }
