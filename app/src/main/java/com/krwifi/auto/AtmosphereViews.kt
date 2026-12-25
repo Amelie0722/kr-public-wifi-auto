@@ -43,7 +43,7 @@ class HorizonSkinView(context:Context):View(context) {
  private val path=Path()
  private var cachedBitmap:Bitmap?=null
  private var cachedPreset=""
- fun setSkin(value:VenueSkinPreset){preset=value;cachedBitmap=null;invalidate()}
+ fun setSkin(value:VenueSkinPreset){preset=value;invalidate()}
  private fun dp(v:Float)=v*resources.displayMetrics.density
  override fun onDraw(c:Canvas) {
   super.onDraw(c);val w=width.toFloat();val h=height.toFloat();if(w<=0||h<=0)return
