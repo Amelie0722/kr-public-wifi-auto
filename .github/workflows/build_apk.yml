@@ -92,6 +92,8 @@ jobs:
         if: always()
         env:
           TELEGRAM_OUTCOME: ${{ steps.telegram.outcome }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           RELEASE_URL: https://github.com/${{ github.repository }}/releases/download/latest-debug/kr-public-wifi-auto-debug.apk
         run: |
           if [ "$TELEGRAM_OUTCOME" = "success" ]; then
