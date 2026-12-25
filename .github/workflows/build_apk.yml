@@ -40,8 +40,7 @@ jobs:
         run: |
           KEYSTORE_PATH="${{ runner.temp }}/stable-debug.keystore"
           if [ -n "$SIGNING_KEYSTORE_BASE64" ] && [ -n "$SIGNING_KEYSTORE_PASSWORD" ] && [ -n "$SIGNING_KEY_ALIAS" ] && [ -n "$SIGNING_KEY_PASSWORD" ]; then
-            printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
-            if [ -s "$KEYSTORE_PATH" ]; then
+            if printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode 2>/dev/null > "$KEYSTORE_PATH" && [ -s "$KEYSTORE_PATH" ]; then
               {
                 echo "SIGNING_MODE=FIXED_KEYSTORE"
                 echo "SIGNING_KEYSTORE_PATH=$KEYSTORE_PATH"
@@ -56,6 +55,7 @@ jobs:
               echo "SIGNING_MODE=EPHEMERAL_DEBUG_FALLBACK" >> "$GITHUB_STEP_SUMMARY"
             fi
           else
+            rm -f "$KEYSTORE_PATH"
             echo "SIGNING_MODE=EPHEMERAL_DEBUG_FALLBACK" >> "$GITHUB_ENV"
             echo "SIGNING_MODE=EPHEMERAL_DEBUG_FALLBACK" >> "$GITHUB_STEP_SUMMARY"
           fi
