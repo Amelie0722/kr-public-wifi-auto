@@ -61,10 +61,10 @@ jobs:
           fi
 
       - name: Assemble debug APK
-        env:
-          APP_VERSION_CODE: ${{ 100 + github.run_number }}
-          APP_VERSION_NAME: 1.0.${{ github.run_number }}
-        run: gradle assembleDebug --no-daemon
+        run: |
+          APP_VERSION_CODE="$((100 + GITHUB_RUN_NUMBER))" \
+          APP_VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}" \
+          gradle assembleDebug --no-daemon
 
       - name: Verify APK certificate fingerprint
         id: certificate
