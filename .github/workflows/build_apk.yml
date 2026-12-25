@@ -39,26 +39,39 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           KEYSTORE_PATH="${{ runner.temp }}/stable-debug.keystore"
+          status() {
+            if [ -n "$2" ]; then
+              printf '%s=SET\\n' "$1"
+            else
+              printf '%s=MISSING\\n' "$1"
+            fi
+          }
+          status SIGNING_KEYSTORE_BASE64 "$SIGNING_KEYSTORE_BASE64"
+          status SIGNING_KEYSTORE_PASSWORD "$SIGNING_KEYSTORE_PASSWORD"
+          status SIGNING_KEY_ALIAS "$SIGNING_KEY_ALIAS"
+          status SIGNING_KEY_PASSWORD "$SIGNING_KEY_PASSWORD"
+
+          SIGNING_MODE="EPHEMERAL_DEBUG_FALLBACK"
           if [ -n "$SIGNING_KEYSTORE_BASE64" ] && [ -n "$SIGNING_KEYSTORE_PASSWORD" ] && [ -n "$SIGNING_KEY_ALIAS" ] && [ -n "$SIGNING_KEY_PASSWORD" ]; then
             if printf '%s' "$SIGNING_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode 2>/dev/null > "$KEYSTORE_PATH" && [ -s "$KEYSTORE_PATH" ]; then
+              SIGNING_MODE="FIXED_KEYSTORE"
               {
-                echo "SIGNING_MODE=FIXED_KEYSTORE"
                 echo "SIGNING_KEYSTORE_PATH=$KEYSTORE_PATH"
                 echo "SIGNING_KEYSTORE_PASSWORD=$SIGNING_KEYSTORE_PASSWORD"
                 echo "SIGNING_KEY_ALIAS=$SIGNING_KEY_ALIAS"
                 echo "SIGNING_KEY_PASSWORD=$SIGNING_KEY_PASSWORD"
               } >> "$GITHUB_ENV"
-              echo "SIGNING_MODE=FIXED_KEYSTORE" >> "$GITHUB_STEP_SUMMARY"
             else
               rm -f "$KEYSTORE_PATH"
-              echo "SIGNING_MODE=EPHEMERAL_DEBUG_FALLBACK" >> "$GITHUB_ENV"
-              echo "SIGNING_MODE=EPHEMERAL_DEBUG_FALLBACK" >> "$GITHUB_STEP_SUMMARY"
+              echo "Keystore decode/validation failed; using ephemeral debug signing."
             fi
           else
             rm -f "$KEYSTORE_PATH"
-            echo "SIGNING_MODE=EPHEMERAL_DEBUG_FALLBACK" >> "$GITHUB_ENV"
-            echo "SIGNING_MODE=EPHEMERAL_DEBUG_FALLBACK" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+          echo "SIGNING_MODE=$SIGNING_MODE"
+          echo "SIGNING_MODE=$SIGNING_MODE" >> "$GITHUB_ENV"
+          echo "SIGNING_MODE=$SIGNING_MODE" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Assemble debug APK
         run: |
@@ -70,9 +83,27 @@ jobs:
         id: certificate
         run: |
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          FINGERPRINT="$(keytool -printcert -jarfile "$APK_PATH" | awk -F': ' '/SHA256:/{print $2; exit}')"
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT/build-tools" ]; then
+            echo "Android SDK build-tools 디렉터리를 찾을 수 없습니다."
+            exit 1
+          fi
+
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner -print 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "Android SDK build-tools에서 실행 가능한 apksigner를 찾지 못했습니다."
+            exit 1
+          fi
+
+          VERIFY_OUTPUT="$("$APKSIGNER" verify --print-certs "$APK_PATH" 2>&1)" || {
+            echo "apksigner APK 서명 검증 실패:"
+            printf '%s\\n' "$VERIFY_OUTPUT"
+            exit 1
+          }
+          FINGERPRINT="$(printf '%s\\n' "$VERIFY_OUTPUT" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print $2; exit}')"
           if [ -z "$FINGERPRINT" ]; then
-            echo "APK 인증서 SHA-256 지문 추출 실패"
+            echo "apksigner 출력에서 Signer #1 certificate SHA-256 digest 추출 실패:"
+            printf '%s\\n' "$VERIFY_OUTPUT"
             exit 1
           fi
           echo "sha256=$FINGERPRINT" >> "$GITHUB_OUTPUT"
