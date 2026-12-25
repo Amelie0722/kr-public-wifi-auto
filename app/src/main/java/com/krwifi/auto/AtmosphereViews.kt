@@ -2,7 +2,6 @@ package com.krwifi.auto
 
 import android.content.Context
 import android.graphics.*
-import android.graphics.BitmapFactory
 import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.animation.ValueAnimator
