@@ -29,7 +29,7 @@ class ShellRunnerService:IShellRunner.Stub() {
    val methods=wifi.javaClass.declaredMethods.filter{it.name=="addOrUpdateNetwork"}
    signatures=methods.joinToString(" || "){it.toGenericString()}
    val m=methods.firstOrNull{it.parameterTypes.firstOrNull()==WifiConfiguration::class.java&&it.parameterTypes.any{t->t==String::class.java}}?:throw NoSuchMethodException("addOrUpdateNetwork overload missing")
-   val args=m.parameterTypes.mapIndexed{i,t->when{i==0->config;t==String::class.java->"com.android.shell";t==Int::class.javaPrimitiveType->0;t==Long::class.javaPrimitiveType->0L;t==Boolean::class.javaPrimitiveType->false;t==Float::class.javaPrimitiveType->0f;t==Double::class.javaPrimitiveType->0.0;t==Short::class.javaPrimitiveType->0.toShort();t==Byte::class.javaPrimitiveType->0.toByte();t==Char::class.javaPrimitiveType->'\\u0000';else->null}}.toTypedArray()
+   val args=m.parameterTypes.mapIndexed{i,t->when{i==0->config;t==String::class.java->"com.android.shell";t==Int::class.javaPrimitiveType->0;t==Long::class.javaPrimitiveType->0L;t==Boolean::class.javaPrimitiveType->false;t==Float::class.javaPrimitiveType->0f;t==Double::class.javaPrimitiveType->0.0;t==Short::class.javaPrimitiveType->0.toShort();t==Byte::class.javaPrimitiveType->0.toByte();t==Char::class.javaPrimitiveType->0.toChar();else->null}}.toTypedArray()
    val result=m.invoke(wifi,*args) as? Int?:throw IllegalStateException("addOrUpdateNetwork returned non-Int")
    "TOFU REFLECTION RESULT: "+result+"; signatures="+signatures
   }catch(e:Throwable){val x=(e as? java.lang.reflect.InvocationTargetException)?.targetException?:e;"TOFU REFLECTION ERROR: "+x.javaClass.name+": "+x.message+"; signatures="+signatures}

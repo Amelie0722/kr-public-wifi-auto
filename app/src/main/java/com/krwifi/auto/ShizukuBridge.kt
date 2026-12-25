@@ -2,7 +2,6 @@ package com.krwifi.auto
 import android.content.ComponentName
 import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiEnterpriseConfig
-import android.os.IBinder
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
@@ -59,7 +58,7 @@ class ShizukuBridge(private val log:(String)->Unit) {
    val methods=wifi.javaClass.declaredMethods.filter{it.name=="addOrUpdateNetwork"}
    signatures=methods.joinToString(" || "){it.toGenericString()}
    val m=methods.firstOrNull{it.parameterTypes.firstOrNull()==WifiConfiguration::class.java&&it.parameterTypes.any{t->t==String::class.java}}?:throw NoSuchMethodException("addOrUpdateNetwork overload missing")
-   val args=m.parameterTypes.mapIndexed{i,t->when{i==0->config;t==String::class.java->"com.android.shell";t==Int::class.javaPrimitiveType->0;t==Long::class.javaPrimitiveType->0L;t==Boolean::class.javaPrimitiveType->false;t==Float::class.javaPrimitiveType->0f;t==Double::class.javaPrimitiveType->0.0;t==Short::class.javaPrimitiveType->0.toShort();t==Byte::class.javaPrimitiveType->0.toByte();t==Char::class.javaPrimitiveType->'\\u0000';else->null}}.toTypedArray()
+   val args=m.parameterTypes.mapIndexed{i,t->when{i==0->config;t==String::class.java->"com.android.shell";t==Int::class.javaPrimitiveType->0;t==Long::class.javaPrimitiveType->0L;t==Boolean::class.javaPrimitiveType->false;t==Float::class.javaPrimitiveType->0f;t==Double::class.javaPrimitiveType->0.0;t==Short::class.javaPrimitiveType->0.toShort();t==Byte::class.javaPrimitiveType->0.toByte();t==Char::class.javaPrimitiveType->0.toChar();else->null}}.toTypedArray()
    val result=m.invoke(wifi,*args) as? Int?:throw IllegalStateException("non-Int result")
    "TOFU APP RESULT: "+result+"; signatures="+signatures
   }catch(e:Throwable){val x=(e as? java.lang.reflect.InvocationTargetException)?.targetException?:e;"TOFU APP ERROR: "+x.javaClass.name+": "+x.message+"; signatures="+signatures}
