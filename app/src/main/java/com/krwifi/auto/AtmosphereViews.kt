@@ -16,7 +16,7 @@ data class Atmosphere(val top:Int,val bottom:Int,val aura:Int,val stars:Boolean,
 object HomeAtmosphereResolver {
  fun resolve(context:Context, now:Calendar=Calendar.getInstance()):Atmosphere {
   val h=now.get(Calendar.HOUR_OF_DAY)
-  val period=when { h in 6..16->AtmospherePeriod.DAY; h in 17..19->AtmospherePeriod.SUNSET; else->AtmospherePeriod.NIGHT }
+  val period=when { h in 6..16->AtmospherePeriod.DAY; h in 17..20->AtmospherePeriod.SUNSET; else->AtmospherePeriod.NIGHT }
   val dark=(context.resources.configuration.uiMode and 0x30)==0x20
   return when(period) {
    AtmospherePeriod.DAY -> if(dark) Atmosphere(Color.rgb(94,115,121),Color.rgb(123,141,145),Color.TRANSPARENT,false,false,true) else Atmosphere(Color.rgb(247,249,252),Color.rgb(225,239,248),Color.rgb(186,225,244),false,false)
@@ -75,7 +75,7 @@ class HorizonSkinView(context:Context):View(context) {
   if(cachedPreset==preset.id)return cachedBitmap
   cachedPreset=preset.id
   val id=resources.getIdentifier("skin_${preset.id}","drawable",context.packageName)
-  cachedBitmap=if(id==0)null else runCatching{val d=resources.getDrawable(id,context.theme);(d as? BitmapDrawable)?.bitmap}.getOrNull()
+  cachedBitmap=DrawableSkinAssetLoader.load(context,preset)
   return cachedBitmap
  }
  private fun drawVectorSilhouette(c:Canvas,w:Float,h:Float){
@@ -134,4 +134,15 @@ class PulseActionButtonView(context:Context):View(context) {
   if(state==ConnectionVisualState.OPEN_WARNING){p.color=accent;p.style=Paint.Style.STROKE;p.strokeWidth=2*density;c.drawCircle(cx,cy,r+8*density,p)}
  }
  override fun onDetachedFromWindow(){stop();super.onDetachedFromWindow()}
+}
+
+interface SkinAssetLoader { fun load(context:Context,preset:VenueSkinPreset):Bitmap? }
+object DrawableSkinAssetLoader:SkinAssetLoader {
+ private val cache=android.util.LruCache<String,Bitmap>(8)
+ override fun load(context:Context,preset:VenueSkinPreset):Bitmap? {
+  cache.get(preset.id)?.let{return it}
+  val id=context.resources.getIdentifier("skin_${preset.id}","drawable",context.packageName)
+  if(id==0)return null
+  return runCatching{BitmapFactory.decodeResource(context.resources,id)}.getOrNull()?.also{cache.put(preset.id,it)}
+ }
 }
