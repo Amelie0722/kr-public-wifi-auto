@@ -2,6 +2,7 @@ package com.krwifi.auto
 
 import android.content.Context
 import android.graphics.*
+import android.graphics.BitmapFactory
 import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.animation.ValueAnimator
@@ -46,4 +47,15 @@ class HorizonSkinView(context:Context):View(context) {
 }
 class GlassDockView(context:Context):android.widget.LinearLayout(context) {
  init { orientation=HORIZONTAL;gravity=android.view.Gravity.CENTER;setPadding(8,4,8,4);background=GradientDrawable().apply{shape=GradientDrawable.RECTANGLE;cornerRadius=30f;setColor(0x99ffffff.toInt());setStroke((resources.displayMetrics.density).toInt().coerceAtLeast(1),0x66ffffff)} }
+}
+
+interface SkinAssetLoader { fun load(context:Context,preset:VenueSkinPreset):Bitmap? }
+object DrawableSkinAssetLoader:SkinAssetLoader {
+ private val cache=android.util.LruCache<String,Bitmap>(8)
+ override fun load(context:Context,preset:VenueSkinPreset):Bitmap? {
+  cache.get(preset.id)?.let{return it}
+  val id=context.resources.getIdentifier("skin_${preset.id}","drawable",context.packageName)
+  if(id==0)return null
+  return runCatching{BitmapFactory.decodeResource(context.resources,id)}.getOrNull()?.also{cache.put(preset.id,it)}
+ }
 }
