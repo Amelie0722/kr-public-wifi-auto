@@ -15,6 +15,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.widget.*
 import android.net.wifi.WifiManager
+import android.net.wifi.WifiInfo
 import android.net.wifi.SupplicantState
 import java.util.Calendar
 
@@ -27,6 +28,10 @@ class V1HomeActivity:Activity(){
  private var passwordExpanded=false
  private var skin=VenueSkinPresets.all.last()
  private var previewState:ConnectionVisualState?=null
+ private var isSyncing=false
+ private lateinit var venueLabel:TextView
+ private lateinit var connectionLabel:TextView
+ private var currentLiveSsid:String?=null
  private lateinit var root:LinearLayout
  private lateinit var body:LinearLayout
  private lateinit var dock:GlassDockView
@@ -104,34 +109,70 @@ class V1HomeActivity:Activity(){
   return if(isDark)Atmosphere(0xff5e7379.toInt(),0xff7b8d91.toInt(),Color.TRANSPARENT,false,false,true) else Atmosphere(0xfff7f9fc.toInt(),0xffe1eff8.toInt(),0xffbae1f4.toInt(),false,false,false)
  }
  @Suppress("DEPRECATION")
- private fun actualConnectionState():ConnectionVisualState{
-  val info=runCatching{(getSystemService(WIFI_SERVICE) as WifiManager).connectionInfo}.getOrNull()?:return ConnectionVisualState.IDLE
-  if(info.supplicantState!=SupplicantState.COMPLETED)return ConnectionVisualState.IDLE
-  val ssid=info.ssid?.trim('"')?.takeIf{it.isNotBlank()&&it!="<unknown ssid>"}?:return ConnectionVisualState.IDLE
-  val profile=profiles.firstOrNull{it.ssid==ssid}
-  return if(profile==null||profile.authType=="OPEN"||profile.tier==4)ConnectionVisualState.OPEN_WARNING else ConnectionVisualState.SECURE_CONNECTED
+ private fun liveWifiInfo():WifiInfo? =
+  runCatching{(getSystemService(WIFI_SERVICE) as WifiManager).connectionInfo}.getOrNull()
+
+ private fun liveSsid(info:WifiInfo?):String? =
+  SkinMatchResolver.normalizeSsid(info?.ssid)?.takeIf{it.isNotBlank()&&it!="<unknown ssid>"}
+
+ private fun isLiveConnected(info:WifiInfo?):Boolean =
+  info!=null && info.supplicantState==SupplicantState.COMPLETED &&
+   info.networkId!=-1 && liveSsid(info)!=null
+
+ private fun resolveDisplayedSkin(info:WifiInfo?):VenueSkinPreset {
+  val ssid=liveSsid(info)
+  currentLiveSsid=ssid
+  return if(uiPrefs.getBoolean("manual_skin_preview",false)) skin
+   else SkinMatchResolver.resolveSkin(ssid,null)
+ }
+
+ private fun refreshHomeFromWifi(scanning:Boolean=false) {
+  if(!::pulse.isInitialized || !::horizon.isInitialized) return
+  val info=liveWifiInfo()
+  val selectedSkin=resolveDisplayedSkin(info)
+  val actual=SkinMatchResolver.resolveVisualState(scanning,isLiveConnected(info),
+   runCatching{info?.currentSecurityType}.getOrNull())
+  val displayed=previewState?:actual
+  skin=selectedSkin
+  horizon.setSkin(selectedSkin)
+  pulse.setState(displayed)
+  if(::venueLabel.isInitialized) venueLabel.text =
+   if(SkinMatchResolver.trademarkSafeMode) SkinMatchResolver.safeLabel(selectedSkin) else selectedSkin.title
+  if(::connectionLabel.isInitialized) connectionLabel.text=when(displayed) {
+   ConnectionVisualState.IDLE->"연결 상태는 실제 확인 결과만 표시합니다."
+   ConnectionVisualState.SCANNING->"주변 네트워크 탐색 중"
+   ConnectionVisualState.SECURE_CONNECTED->"암호화 연결 확인"
+   ConnectionVisualState.OPEN_WARNING->"보안 주의 · 암호화 확인 불가"
+  }
  }
  private fun home(){
-  val actual=actualConnectionState()
+  val info=liveWifiInfo()
+  val initialSkin=resolveDisplayedSkin(info)
+  val actual=SkinMatchResolver.resolveVisualState(false,isLiveConnected(info),runCatching{info?.currentSecurityType}.getOrNull())
   val displayed=previewState?:actual
   val at=resolveAtmosphere()
   root.background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(at.top,at.bottom))
-  horizon=HorizonSkinView(this@V1HomeActivity).apply{atmosphere=at;setSkin(skin);layoutParams=LinearLayout.LayoutParams(-1,dp(300))}
+  skin=initialSkin
+  horizon=HorizonSkinView(this@V1HomeActivity).apply{atmosphere=at;setSkin(initialSkin);trademarkSafeMode=SkinMatchResolver.trademarkSafeMode;layoutParams=LinearLayout.LayoutParams(-1,dp(300))}
   body.addView(horizon)
-  body.addView(txt("주변 공간 대기 중",18f).apply{setPadding(0,dp(10),0,dp(4));setTypeface(typeface,Typeface.BOLD)})
+  venueLabel=txt(if(SkinMatchResolver.trademarkSafeMode)SkinMatchResolver.safeLabel(initialSkin) else initialSkin.title,18f).apply{setPadding(0,dp(10),0,dp(4));setTypeface(typeface,Typeface.BOLD)}
+  body.addView(venueLabel)
   body.addView(txt("확인된 네트워크가 없으면 연결 상태를 추측하지 않습니다.",12f,0xff8290a0.toInt()))
   pulse=PulseActionButtonView(this@V1HomeActivity).apply{setState(displayed);layoutParams=LinearLayout.LayoutParams(-1,dp(164))}
   pulse.isClickable=true
   pulse.setOnClickListener{
     if(displayed==ConnectionVisualState.OPEN_WARNING){Toast.makeText(this@V1HomeActivity,"개방형 또는 미등록 네트워크입니다. 보안 주의를 확인하세요.",Toast.LENGTH_LONG).show()}
     else{
-     previewState=null;pulse.setState(ConnectionVisualState.SCANNING)
+     previewState=null
+     isSyncing=true
+     refreshHomeFromWifi(scanning=true)
      val chosen=selected.toSet()
      Thread{
       val result=runCatching{WifiEngine(this@V1HomeActivity){appendLog(it)}.sync(profiles,chosen)}
       runOnUiThread{
        if(!isFinishing){
-        val live=actualConnectionState();pulse.setState(live)
+        isSyncing=false
+        refreshHomeFromWifi(scanning=false)
         Toast.makeText(this@V1HomeActivity,if(result.isSuccess)"연결 제안 처리 완료: ${result.getOrDefault(0)}개 · 실제 연결 상태를 확인하세요." else "연결 제안 처리 실패",Toast.LENGTH_LONG).show()
        }
       }
@@ -139,10 +180,17 @@ class V1HomeActivity:Activity(){
     }
    }
   body.addView(pulse)
-  body.addView(txt(if(displayed==ConnectionVisualState.OPEN_WARNING)"보안 주의" else if(displayed==ConnectionVisualState.SECURE_CONNECTED)"안심 연결" else if(displayed==ConnectionVisualState.SCANNING)"주변 네트워크 탐색 중" else "연결 상태는 실제 확인 결과만 표시합니다.",14f,if(displayed==ConnectionVisualState.OPEN_WARNING)0xfff59e0b.toInt() else 0xff8290a0.toInt()).apply{gravity=Gravity.CENTER})
+  connectionLabel=txt(when(displayed){ConnectionVisualState.OPEN_WARNING->"보안 주의 · 암호화 확인 불가";ConnectionVisualState.SECURE_CONNECTED->"암호화 연결 확인";ConnectionVisualState.SCANNING->"주변 네트워크 탐색 중";else->"연결 상태는 실제 확인 결과만 표시합니다."},14f,if(displayed==ConnectionVisualState.OPEN_WARNING)0xfff59e0b.toInt() else 0xff8290a0.toInt()).apply{gravity=Gravity.CENTER}
+  body.addView(connectionLabel)
   body.addView(txt("장소 스킨 빠른 선택",13f).apply{setPadding(0,dp(12),0,dp(8))})
   val chips=LinearLayout(this@V1HomeActivity).apply{orientation=LinearLayout.HORIZONTAL}
-  listOf("KTX" to "rail","지하철" to "subway","카페" to "cafe","공항" to "airport").forEach{(label,id)->chips.addView(chip(label,skin.id==id){skin=VenueSkinPresets.all.first{it.id==id};showTab("홈")},LinearLayout.LayoutParams(0,dp(44),1f))}
+  listOf("KTX" to "rail","지하철" to "subway","카페" to "cafe","공항" to "airport").forEach{(label,id)->
+   chips.addView(chip(label,skin.id==id){
+    if(uiPrefs.getBoolean("manual_skin_preview",false)) skin=VenueSkinPresets.all.first{it.id==id}
+    else SkinMatchResolver.setManualChipOverride(id,liveSsid(liveWifiInfo()))
+    showTab("홈")
+   },LinearLayout.LayoutParams(0,dp(44),1f))
+  }
   body.addView(chips)
   body.addView(button("Wi-Fi 목록 확인"){showTab("목록")})
  }
@@ -178,11 +226,20 @@ class V1HomeActivity:Activity(){
   fun section(title:String,content:LinearLayout.()->Unit){val c=card();c.addView(txt(title,16f,Color.WHITE).apply{setTypeface(typeface,Typeface.BOLD);setPadding(0,0,0,dp(10))});c.content();body.addView(c);val sp=View(this@V1HomeActivity);body.addView(sp,LinearLayout.LayoutParams(1,dp(12)))}
   section("일상 설정"){
    listOf("자동연결 활성화","상표 안전 모드","상태 안내 알림").forEach{label->addView(Switch(this@V1HomeActivity).apply{text=label;setTextColor(Color.WHITE);isChecked=uiPrefs.getBoolean(label,true);setOnCheckedChangeListener{_,v->uiPrefs.edit().putBoolean(label,v).apply()}})}
+   addView(Switch(this@V1HomeActivity).apply{
+    text="수동 스킨 미리보기 모드";setTextColor(Color.WHITE)
+    isChecked=uiPrefs.getBoolean("manual_skin_preview",false)
+    setOnCheckedChangeListener{_,enabled->
+     uiPrefs.edit().putBoolean("manual_skin_preview",enabled).apply()
+     if(!enabled)SkinMatchResolver.clearManualChipOverride()
+     showTab("홈")
+    }
+   })
   }
   section("스킨 11종 · 주야간 미리보기"){
    val preview=HorizonSkinView(this@V1HomeActivity).apply{atmosphere=resolveAtmosphere();setSkin(skin);layoutParams=LinearLayout.LayoutParams(-1,dp(130))}
    addView(preview)
-   VenueSkinPresets.all.forEach{p->addView(chip(p.title,skin.id==p.id){skin=p;preview.setSkin(p);preview.atmosphere=resolveAtmosphere();preview.invalidate()})}
+   VenueSkinPresets.all.forEach{p->addView(chip(if(SkinMatchResolver.trademarkSafeMode)SkinMatchResolver.safeLabel(p) else p.title,skin.id==p.id){skin=p;preview.setSkin(p);preview.atmosphere=resolveAtmosphere();preview.invalidate();uiPrefs.edit().putBoolean("manual_skin_preview",true).apply()})}
    addView(txt("시간대",13f,0xffcbd5e1.toInt()).apply{setPadding(0,dp(12),0,dp(5))})
    addView(LinearLayout(this@V1HomeActivity).apply{orientation=0;listOf("자동" to "auto","낮" to "day","노을" to "sunset","밤" to "night").forEach{(l,v)->addView(chip(l,uiPrefs.getString("time_mode","auto")==v){uiPrefs.edit().putString("time_mode",v).apply();preview.atmosphere=resolveAtmosphere();preview.invalidate()})}})
    addView(txt("테마",13f,0xffcbd5e1.toInt()).apply{setPadding(0,dp(12),0,dp(5))})
@@ -218,7 +275,7 @@ class V1HomeActivity:Activity(){
   }
   body.addView(txt("앱 버전 1.0 · Android Framework Views",11f,0xff8290a0.toInt()).apply{setPadding(0,dp(8),0,dp(12))})
  }
- override fun onResume(){super.onResume();if(::pulse.isInitialized)pulse.resumeAnimations()}
+ override fun onResume(){super.onResume();if(::pulse.isInitialized){pulse.resumeAnimations();refreshHomeFromWifi(isSyncing)}}
  private fun cancelSnapshotCollection(){
   snapshotCancellation?.cancel()
   snapshotCancellation=null
