@@ -25,6 +25,9 @@ class DeveloperDiagnosticsController(private val activity:Activity) {
   val raw=buildString {
    appendLine("READ-ONLY DEVICE SNAPSHOT")
    appendLine("SDK=${Build.VERSION.SDK_INT}")
+   val bridge=ShizukuBridge { }
+   appendLine("SHIZUKU_AVAILABLE=${runCatching{bridge.alive()}.getOrDefault(false)}")
+   appendLine("SHIZUKU_PERMISSION=${runCatching{bridge.permitted()}.getOrDefault(false)}")
    appendLine("LOCATION_PERMISSION_FINE=$fine")
    appendLine("LOCATION_PERMISSION_COARSE=$coarse")
    appendLine("FOREGROUND_LOCATION_POSSIBLE=$locationPossible")
