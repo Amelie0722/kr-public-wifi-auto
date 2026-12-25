@@ -96,7 +96,6 @@ class V1HomeActivity:Activity(){
   var a=HomeAtmosphereResolver.resolve(this,cal)
   val force=uiPrefs.getString("theme_mode","auto")
   val isDark=when(force){"light"->false;"dark"->true;else->a.dark}
-  if(a.top==Color.rgb(94,115,121))return a
   if(a.stars)return if(isDark)Atmosphere(0xff0d1321.toInt(),0xff1c2b3e.toInt(),0xff213653.toInt(),true,true,true) else Atmosphere(0xffe5ecf7.toInt(),0xfff3f6fb.toInt(),0xffd2e0f4.toInt(),true,true,false)
   if(mode=="sunset")return Atmosphere(if(isDark)0xff695365.toInt() else 0xffffbe91.toInt(),if(isDark)0xff414562.toInt() else 0xffcdbedc.toInt(),0xfff59e73.toInt(),false,isDark,isDark)
   return if(isDark)Atmosphere(0xff5e7379.toInt(),0xff7b8d91.toInt(),Color.TRANSPARENT,false,false,true) else Atmosphere(0xfff7f9fc.toInt(),0xffe1eff8.toInt(),0xffbae1f4.toInt(),false,false,false)
