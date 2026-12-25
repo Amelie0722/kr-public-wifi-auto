@@ -129,7 +129,7 @@ class HorizonSkinView(context:Context):View(context) {
    fill.shader=dayGlowRight;c.drawRect(0f,0f,w,h,fill);fill.shader=null
   }
   val bitmap=asset()
-  if(bitmap!=null){val scale=min(w/bitmap.width,h/bitmap.height);val bw=bitmap.width*scale;val bh=bitmap.height*scale;bitmapDst.set((w-bw)/2f,h-bh,(w+bw)/2f,h);c.drawBitmap(bitmap,null,bitmapDst,fill)}
+  if(bitmap!=null){val scale=min(w/bitmap.width.toFloat(),h/bitmap.height.toFloat());val bw=bitmap.width*scale;val bh=bitmap.height*scale;bitmapDst.set((w-bw)/2f,h-bh,(w+bw)/2f,h);c.drawBitmap(bitmap,null,bitmapDst,fill)}
   else{
    skylinePaint.color=if(atmosphere.dark)0xff26394c.toInt() else 0xff8ca6b3.toInt()
    c.drawPath(skylinePath,skylinePaint)
