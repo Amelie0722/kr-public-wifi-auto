@@ -105,8 +105,8 @@ class HorizonSkinView(context:Context):View(context) {
   skylinePath.moveTo(0f,horizon)
   var x=0f
   while(x<w){val bw=dp(18f+rng.nextInt(34).toFloat());val bh=h*(.035f+rng.nextFloat()*.12f);skylinePath.lineTo(x,horizon-bh);skylinePath.lineTo(x+bw,horizon-bh);skylinePath.lineTo(x+bw,horizon);x+=bw+dp(5f+rng.nextInt(12).toFloat())}
-  skylinePath.lineTo(w,horizon);skylinePath.close()
-  bridgePath.moveTo(0f,h*.60f);bridgePath.lineTo(w*.18f,h*.60f);bridgePath.quadTo(w*.50f,h*.48f,w*.82f,h*.60f);bridgePath.lineTo(w,h*.60f)
+  skylinePath.lineTo(w.toFloat(),horizon);skylinePath.close()
+  bridgePath.moveTo(0f,h*.60f);bridgePath.lineTo(w*.18f,h*.60f);bridgePath.quadTo(w*.50f,h*.48f,w*.82f,h*.60f);bridgePath.lineTo(w.toFloat(),h*.60f)
   railPath.moveTo(-w*.08f,h*1.02f);railPath.cubicTo(w*.18f,h*.89f,w*.35f,h*.82f,w*.55f,h*.81f);railPath.cubicTo(w*.76f,h*.80f,w*.88f,h*.88f,w*1.08f,h*.98f)
   railHighlightPath.moveTo(-w*.08f,h*.985f);railHighlightPath.cubicTo(w*.18f,h*.855f,w*.35f,h*.785f,w*.55f,h*.775f);railHighlightPath.cubicTo(w*.76f,h*.765f,w*.88f,h*.845f,w*1.08f,h*.945f)
  }
