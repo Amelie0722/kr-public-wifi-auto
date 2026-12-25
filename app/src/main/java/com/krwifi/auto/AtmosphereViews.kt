@@ -42,7 +42,8 @@ enum class ConnectionVisualState { IDLE, SCANNING, SECURE_CONNECTED, OPEN_WARNIN
 private const val FIXED_SEED = 0x4B54584
 
 class HorizonSkinView(context:Context):View(context) {
- var atmosphere=HomeAtmosphereResolver.resolve(context)
+ private var currentAtmosphere=HomeAtmosphereResolver.resolve(context)
+ val atmosphere get()=currentAtmosphere
  var preset=VenueSkinPresets.all.last()
  var trademarkSafeMode=true
  private val density=resources.displayMetrics.density
@@ -75,7 +76,7 @@ class HorizonSkinView(context:Context):View(context) {
  init { setLayerType(View.LAYER_TYPE_HARDWARE,null); startPulse() }
  private fun dp(v:Float)=v*density
  fun setSkin(value:VenueSkinPreset){if(preset.id!=value.id){preset=value;cachedPreset="";invalidate()}}
- fun setAtmosphere(value:Atmosphere){atmosphere=value;rebuildShaders(width,height);invalidate()}
+ fun setAtmosphere(value:Atmosphere){currentAtmosphere=value;rebuildShaders(width,height);invalidate()}
  private fun startPulse(){
   if(!visibleNow||pulseAnimator!=null||!isAttachedToWindow)return
   pulseAnimator=ValueAnimator.ofFloat(0f,1f).apply{duration=2000L;repeatCount=ValueAnimator.INFINITE;interpolator=LinearInterpolator();addUpdateListener{pulsePhase=it.animatedValue as Float;invalidate()};start()}
@@ -87,7 +88,7 @@ class HorizonSkinView(context:Context):View(context) {
  override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int){super.onSizeChanged(w,h,oldw,oldh);rebuildGeometry(w,h);rebuildShaders(w,h)}
  private fun rebuildShaders(w:Int,h:Int){
   if(w<=0||h<=0)return
-  skyShader=LinearGradient(0f,0f,0f,h.toFloat(),atmosphere.top,atmosphere.bottom,Shader.TileMode.CLAMP)
+  skyShader=LinearGradient(0f,0f,0f,h.toFloat(),currentAtmosphere.top,currentAtmosphere.bottom,Shader.TileMode.CLAMP)
   scrimShader=LinearGradient(0f,0f,0f,h.toFloat(),intArrayOf(0x22000000,0x00000000,0x33000000),floatArrayOf(0f,.55f,1f),Shader.TileMode.CLAMP)
   glowShader=RadialGradient(w*.50f,h*.77f,min(w,h)*.56f, intArrayOf(0x4469b9ff,0x1269b9ff,0x0069b9ff),floatArrayOf(0f,.55f,1f),Shader.TileMode.CLAMP)
   dayGlowLeft=RadialGradient(w*.28f,h*.35f,w*.52f,intArrayOf(0x55b8dff5,0x00b8dff5),null,Shader.TileMode.CLAMP)
@@ -119,29 +120,29 @@ class HorizonSkinView(context:Context):View(context) {
  override fun onDraw(c:Canvas){
   super.onDraw(c);val w=width.toFloat();val h=height.toFloat();if(w<=0f||h<=0f)return
   fill.shader=skyShader;c.drawRect(0f,0f,w,h,fill);fill.shader=null
-  if(atmosphere.stars&&atmosphere.dark){
+  if(currentAtmosphere.stars&&currentAtmosphere.dark){
    fill.color=Color.WHITE
    for(i in starsX.indices)c.drawCircle(starsX[i],starsY[i],starsR[i],fill)
    fill.color=0xfffff1cf.toInt();c.drawCircle(w*.79f,h*.17f,dp(13f),fill)
-   fill.color=atmosphere.top;c.drawCircle(w*.79f+dp(6f),h*.17f-dp(4f),dp(12f),fill)
-  }else if(!atmosphere.dark){
+   fill.color=currentAtmosphere.top;c.drawCircle(w*.79f+dp(6f),h*.17f-dp(4f),dp(12f),fill)
+  }else if(!currentAtmosphere.dark){
    fill.shader=dayGlowLeft;c.drawRect(0f,0f,w,h,fill);fill.shader=null
    fill.shader=dayGlowRight;c.drawRect(0f,0f,w,h,fill);fill.shader=null
   }
   val bitmap=asset()
   if(bitmap!=null){val scale=min(w/bitmap.width.toFloat(),h/bitmap.height.toFloat());val bw=bitmap.width*scale;val bh=bitmap.height*scale;bitmapDst.set((w-bw)/2f,h-bh,(w+bw)/2f,h);c.drawBitmap(bitmap,null,bitmapDst,fill)}
   else{
-   skylinePaint.color=if(atmosphere.dark)0xff26394c.toInt() else 0xff8ca6b3.toInt()
+   skylinePaint.color=if(currentAtmosphere.dark)0xff26394c.toInt() else 0xff8ca6b3.toInt()
    c.drawPath(skylinePath,skylinePaint)
-   skylinePaint.style=Paint.Style.STROKE;skylinePaint.strokeWidth=dp(2f);skylinePaint.color=if(atmosphere.dark)0xff405c70.toInt() else 0xffb1c7d1.toInt();c.drawPath(bridgePath,skylinePaint);skylinePaint.style=Paint.Style.FILL
-   skylinePaint.color=if(atmosphere.dark)0xff203246.toInt() else 0xff9eb6c3.toInt();c.drawRect(0f,h*.66f,w,h,skylinePaint)
+   skylinePaint.style=Paint.Style.STROKE;skylinePaint.strokeWidth=dp(2f);skylinePaint.color=if(currentAtmosphere.dark)0xff405c70.toInt() else 0xffb1c7d1.toInt();c.drawPath(bridgePath,skylinePaint);skylinePaint.style=Paint.Style.FILL
+   skylinePaint.color=if(currentAtmosphere.dark)0xff203246.toInt() else 0xff9eb6c3.toInt();c.drawRect(0f,h*.66f,w,h,skylinePaint)
   }
-  if(atmosphere.stars&&atmosphere.dark&&atmosphere.windows){
+  if(currentAtmosphere.stars&&currentAtmosphere.dark&&currentAtmosphere.windows){
    windowPaint.color=0xffffbd55.toInt()
    for(i in 0..16){val x=w*.04f+i*w*.058f;val y=h*.68f+(i%4)*dp(7f);c.drawRoundRect(x,y,x+dp(4f),y+dp(6f),dp(1f),dp(1f),windowPaint)}
   }
-  railPaint.style=Paint.Style.STROKE;railPaint.strokeCap=Paint.Cap.ROUND;railPaint.strokeWidth=dp(20f);railPaint.color=if(atmosphere.dark)0xff16283b.toInt() else 0xff718b9b.toInt();c.drawPath(railPath,railPaint)
-  railPaint.strokeWidth=dp(2.5f);railPaint.color=if(atmosphere.dark)0xff52718a.toInt() else 0xffdce8ef.toInt();c.drawPath(railHighlightPath,railPaint)
+  railPaint.style=Paint.Style.STROKE;railPaint.strokeCap=Paint.Cap.ROUND;railPaint.strokeWidth=dp(20f);railPaint.color=if(currentAtmosphere.dark)0xff16283b.toInt() else 0xff718b9b.toInt();c.drawPath(railPath,railPaint)
+  railPaint.strokeWidth=dp(2.5f);railPaint.color=if(currentAtmosphere.dark)0xff52718a.toInt() else 0xffdce8ef.toInt();c.drawPath(railHighlightPath,railPaint)
   glow.alpha=(105f+35f*(.5f-.5f*cos(pulsePhase*2*Math.PI))).toInt().coerceIn(70,145)
   glow.shader=glowShader;c.drawRect(0f,h*.60f,w,h,glow);glow.shader=null
   fill.shader=scrimShader;c.drawRect(0f,0f,w,h,fill);fill.shader=null
@@ -161,7 +162,8 @@ class GlassDockView(context:Context):LinearLayout(context) {
 }
 
 class PulseActionButtonView(context:Context):View(context) {
- var state=ConnectionVisualState.IDLE;private set
+ private var currentState=ConnectionVisualState.IDLE
+ val state get()=currentState
  private val p=Paint(Paint.ANTI_ALIAS_FLAG)
  private val density=resources.displayMetrics.density
  private var phase=0f
@@ -170,8 +172,8 @@ class PulseActionButtonView(context:Context):View(context) {
  private var burstAnimator:ValueAnimator?=null
  private var visibleNow=true
  fun setState(next:ConnectionVisualState){
-  if(state==next)return
-  stop();state=next;phase=0f;burst=0f
+  if(currentState==next)return
+  stop();currentState=next;phase=0f;burst=0f
   burstAnimator=ValueAnimator.ofFloat(0f,1f).apply{duration=300L;addUpdateListener{burst=it.animatedValue as Float;invalidate()};start()}
   if(visibleNow)startBreathing()
   invalidate()
@@ -187,14 +189,14 @@ class PulseActionButtonView(context:Context):View(context) {
  override fun onVisibilityChanged(changedView:View,visibility:Int){super.onVisibilityChanged(changedView,visibility);visibleNow=visibility==VISIBLE;if(visibleNow)startBreathing() else stop()}
  override fun onDraw(c:Canvas){
   super.onDraw(c);val cx=width/2f;val cy=height/2f;val r=min(width,height)*.30f
-  val accent=when(state){ConnectionVisualState.SECURE_CONNECTED->0xff34d399.toInt();ConnectionVisualState.OPEN_WARNING->0xfff59e0b.toInt();ConnectionVisualState.SCANNING->0xff60a5fa.toInt();else->0xff94a3b8.toInt()}
+  val accent=when(currentState){ConnectionVisualState.SECURE_CONNECTED->0xff34d399.toInt();ConnectionVisualState.OPEN_WARNING->0xfff59e0b.toInt();ConnectionVisualState.SCANNING->0xff60a5fa.toInt();else->0xff94a3b8.toInt()}
   val breath=1f+.035f*((1f-cos(phase*2*Math.PI).toFloat())*.5f)
-  p.style=Paint.Style.STROKE;p.strokeWidth=2.5f*density;p.color=accent;p.alpha=if(state==ConnectionVisualState.OPEN_WARNING)255 else 175
+  p.style=Paint.Style.STROKE;p.strokeWidth=2.5f*density;p.color=accent;p.alpha=if(currentState==ConnectionVisualState.OPEN_WARNING)255 else 175
   c.drawCircle(cx,cy,r+dp(13f)+breath*dp(3f),p)
   p.alpha=(150*(1f-burst)).toInt();c.drawCircle(cx,cy,r+burst*dp(42f),p)
-  c.save();c.scale(breath,breath,cx,cy);p.style=Paint.Style.FILL;p.color=accent;p.alpha=if(state==ConnectionVisualState.IDLE)215 else 245;c.drawCircle(cx,cy,r,p)
+  c.save();c.scale(breath,breath,cx,cy);p.style=Paint.Style.FILL;p.color=accent;p.alpha=if(currentState==ConnectionVisualState.IDLE)215 else 245;c.drawCircle(cx,cy,r,p)
   p.color=Color.WHITE;p.textAlign=Paint.Align.CENTER;p.textSize=14f*density;p.typeface=Typeface.create("sans-serif-medium",Typeface.BOLD)
-  val label=when(state){ConnectionVisualState.IDLE->"대기";ConnectionVisualState.SCANNING->"탐색 중";ConnectionVisualState.SECURE_CONNECTED->"안심 연결";ConnectionVisualState.OPEN_WARNING->"보안 주의"}
+  val label=when(currentState){ConnectionVisualState.IDLE->"대기";ConnectionVisualState.SCANNING->"탐색 중";ConnectionVisualState.SECURE_CONNECTED->"안심 연결";ConnectionVisualState.OPEN_WARNING->"보안 주의"}
   c.drawText(label,cx,cy+5*density,p);c.restore()
  }
  private fun dp(v:Float)=v*density
