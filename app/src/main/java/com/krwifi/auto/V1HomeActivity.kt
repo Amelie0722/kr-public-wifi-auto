@@ -39,10 +39,10 @@ class V1HomeActivity:Activity(){
  private val shizuku by lazy{ShizukuBridge{appendLog(it)}}
  private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
  private fun dark()=uiPrefs.getString("theme_mode","auto")?.let{when(it){"light"->false;"dark"->true;else->(resources.configuration.uiMode and 0x30)==0x20}}?:false
- private fun txt(s:String,size:Float=14f,color:Int=if(dark())0xfff3f4f6.toInt() else 0xff111827.toInt())=TextView(this).apply{text=s;textSize=size;setTextColor(color)}
+ private fun txt(s:String,size:Float=14f,color:Int=if(dark())0xfff3f4f6.toInt() else 0xff111827.toInt())=TextView(this@V1HomeActivity).apply{text=s;textSize=size;setTextColor(color)}
  private fun button(s:String,fn:()->Unit)=Button(this).apply{text=s;isAllCaps=false;setOnClickListener{fn()};minHeight=dp(44)}
- private fun card()=LinearLayout(this).apply{orientation=1;setPadding(dp(16),dp(14),dp(16),dp(14));background=GradientDrawable().apply{cornerRadius=dp(16).toFloat();setColor(0xff1c222d.toInt())}}
- private fun chip(s:String,active:Boolean=false,fn:()->Unit)=TextView(this).apply{text=s;textSize=13f;gravity=Gravity.CENTER;setPadding(dp(14),dp(9),dp(14),dp(9));setTextColor(if(active)Color.WHITE else if(dark())0xffdbe4ee.toInt() else 0xff344054.toInt());background=GradientDrawable().apply{cornerRadius=dp(20).toFloat();setColor(if(active)0xff2563eb.toInt() else if(dark())0xff303a49.toInt() else 0xffe8eef5.toInt())};setOnClickListener{fn()}}
+ private fun card()=LinearLayout(this@V1HomeActivity).apply{orientation=1;setPadding(dp(16),dp(14),dp(16),dp(14));background=GradientDrawable().apply{cornerRadius=dp(16).toFloat();setColor(0xff1c222d.toInt())}}
+ private fun chip(s:String,active:Boolean=false,fn:()->Unit)=TextView(this@V1HomeActivity).apply{text=s;textSize=13f;gravity=Gravity.CENTER;setPadding(dp(14),dp(9),dp(14),dp(9));setTextColor(if(active)Color.WHITE else if(dark())0xffdbe4ee.toInt() else 0xff344054.toInt());background=GradientDrawable().apply{cornerRadius=dp(20).toFloat();setColor(if(active)0xff2563eb.toInt() else if(dark())0xff303a49.toInt() else 0xffe8eef5.toInt())};setOnClickListener{fn()}}
  private fun appendLog(value:String){val safe=LogRedactor.clean(value);log.append(safe).append('\n');if(::snapshotOutput.isInitialized)snapshotOutput.text=LogRedactor.clean(log.toString())}
  override fun onCreate(b:Bundle?){
   super.onCreate(b)
@@ -58,12 +58,12 @@ class V1HomeActivity:Activity(){
   val noShizuku=!runCatching{shizuku.alive()}.getOrDefault(false)
   if((missing||noShizuku)&&!p.getBoolean("shown",false)){
    p.edit().putBoolean("shown",true).apply()
-   AlertDialog.Builder(this).setTitle("시작 전 확인").setMessage("주변 Wi-Fi 정보 확인에는 위치 권한이 필요할 수 있습니다. 고급 연결 진단은 Shizuku 준비 후 사용할 수 있습니다. 권한과 Shizuku는 설정에서 언제든 확인할 수 있습니다.").setPositiveButton("확인",null).show()
+   AlertDialog.Builder(this@V1HomeActivity).setTitle("시작 전 확인").setMessage("주변 Wi-Fi 정보 확인에는 위치 권한이 필요할 수 있습니다. 고급 연결 진단은 Shizuku 준비 후 사용할 수 있습니다. 권한과 Shizuku는 설정에서 언제든 확인할 수 있습니다.").setPositiveButton("확인",null).show()
   }
  }
  private fun showTab(tab:String){
   currentTab=tab
-  root=LinearLayout(this).apply{orientation=1;setBackgroundColor(if(dark())0xff12161e.toInt() else 0xfff7f9fc.toInt());setPadding(dp(20),0,dp(20),0)}
+  root=LinearLayout(this@V1HomeActivity).apply{orientation=1;setBackgroundColor(if(dark())0xff12161e.toInt() else 0xfff7f9fc.toInt());setPadding(dp(20),0,dp(20),0)}
   root.setOnApplyWindowInsetsListener{v,ins->
    currentInsets=ins
    val bars=ins.getInsets(WindowInsets.Type.systemBars())
@@ -74,15 +74,15 @@ class V1HomeActivity:Activity(){
   }
   root.addView(txt("공공 Wi-Fi",23f).apply{setTypeface(typeface,Typeface.BOLD);setPadding(0,dp(10),0,dp(2))})
   root.addView(txt(when(tab){"홈"->"주변 공간과 연결 상태";"목록"->"장소별 Wi-Fi 사용 방법";else->"앱 동작과 화면 설정"},12f,0xff8290a0.toInt()).apply{setPadding(0,0,0,dp(10))})
-  body=LinearLayout(this).apply{orientation=1}
-  scroll=ScrollView(this).apply{clipToPadding=false;isFillViewport=false;addView(body)}
+  body=LinearLayout(this@V1HomeActivity).apply{orientation=1}
+  scroll=ScrollView(this@V1HomeActivity).apply{clipToPadding=false;isFillViewport=false;addView(body)}
   root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-  dock=GlassDockView(this).apply{applyTheme(dark())}
+  dock=GlassDockView(this@V1HomeActivity).apply{applyTheme(dark())}
   listOf("홈","목록","설정").forEach{label->
-   val b=TextView(this).apply{text=label;gravity=Gravity.CENTER;textSize=14f;setTypeface(typeface,if(tab==label)Typeface.BOLD else Typeface.NORMAL);setTextColor(if(tab==label)0xff2563eb.toInt() else if(dark())Color.WHITE else 0xff344054.toInt());setOnClickListener{showTab(label)}}
+   val b=TextView(this@V1HomeActivity).apply{text=label;gravity=Gravity.CENTER;textSize=14f;setTypeface(typeface,if(tab==label)Typeface.BOLD else Typeface.NORMAL);setTextColor(if(tab==label)0xff2563eb.toInt() else if(dark())Color.WHITE else 0xff344054.toInt());setOnClickListener{showTab(label)}}
    dock.addView(b,LinearLayout.LayoutParams(0,dp(60),1f))
   }
-  val dockWrap=LinearLayout(this).apply{gravity=Gravity.CENTER;addView(dock,LinearLayout.LayoutParams(-1,dp(60)))}
+  val dockWrap=LinearLayout(this@V1HomeActivity).apply{gravity=Gravity.CENTER;addView(dock,LinearLayout.LayoutParams(-1,dp(60)))}
   root.addView(dockWrap)
   setContentView(root)
   when(tab){"홈"->home(); "목록"->listing();else->settings()}
@@ -102,17 +102,17 @@ class V1HomeActivity:Activity(){
  }
  private fun home(){
   val at=resolveAtmosphere()
-  horizon=HorizonSkinView(this).apply{atmosphere=at;setSkin(skin);layoutParams=LinearLayout.LayoutParams(-1,dp(300))}
+  horizon=HorizonSkinView(this@V1HomeActivity).apply{atmosphere=at;setSkin(skin);layoutParams=LinearLayout.LayoutParams(-1,dp(300))}
   body.addView(horizon)
   body.addView(txt("주변 공간 대기 중",18f).apply{setPadding(0,dp(10),0,dp(4));setTypeface(typeface,Typeface.BOLD)})
   body.addView(txt("확인된 네트워크가 없으면 연결 상태를 추측하지 않습니다.",12f,0xff8290a0.toInt()))
-  pulse=PulseActionButtonView(this).apply{setState(previewState?:ConnectionVisualState.IDLE);layoutParams=LinearLayout.LayoutParams(-1,dp(164))}
+  pulse=PulseActionButtonView(this@V1HomeActivity).apply{setState(previewState?:ConnectionVisualState.IDLE);layoutParams=LinearLayout.LayoutParams(-1,dp(164))}
   pulse.isClickable=true
   pulse.setOnClickListener{if(previewState==ConnectionVisualState.OPEN_WARNING){Toast.makeText(this,"개방형 네트워크는 보안 주의가 필요합니다.",Toast.LENGTH_LONG).show()}else{showTab("목록")}}
   body.addView(pulse)
   body.addView(txt(if((previewState?:ConnectionVisualState.IDLE)==ConnectionVisualState.OPEN_WARNING)"보안 주의" else "연결 상태는 실제 확인 결과만 표시합니다.",14f,if((previewState?:ConnectionVisualState.IDLE)==ConnectionVisualState.OPEN_WARNING)0xfff59e0b.toInt() else 0xff8290a0.toInt()).apply{gravity=Gravity.CENTER})
   body.addView(txt("장소 스킨 빠른 선택",13f).apply{setPadding(0,dp(12),0,dp(8))})
-  val chips=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+  val chips=LinearLayout(this@V1HomeActivity).apply{orientation=LinearLayout.HORIZONTAL}
   listOf("KTX" to "rail","지하철" to "subway","카페" to "cafe","공항" to "airport").forEach{(label,id)->chips.addView(chip(label,skin.id==id){skin=VenueSkinPresets.all.first{it.id==id};showTab("홈")},LinearLayout.LayoutParams(0,dp(44),1f))}
   body.addView(chips)
   body.addView(button("Wi-Fi 목록 확인"){showTab("목록")})
@@ -146,20 +146,20 @@ class V1HomeActivity:Activity(){
  }
  private fun settings(){
   body.setPadding(0,0,0,dp(12))
-  fun section(title:String,content:LinearLayout.()->Unit){val c=card();c.addView(txt(title,16f,Color.WHITE).apply{setTypeface(typeface,Typeface.BOLD);setPadding(0,0,0,dp(10))});c.content();body.addView(c);val sp=View(this);body.addView(sp,LinearLayout.LayoutParams(1,dp(12)))}
+  fun section(title:String,content:LinearLayout.()->Unit){val c=card();c.addView(txt(title,16f,Color.WHITE).apply{setTypeface(typeface,Typeface.BOLD);setPadding(0,0,0,dp(10))});c.content();body.addView(c);val sp=View(this@V1HomeActivity);body.addView(sp,LinearLayout.LayoutParams(1,dp(12)))}
   section("일상 설정"){
-   listOf("자동연결 활성화","상표 안전 모드","상태 안내 알림").forEach{label->addView(Switch(this).apply{text=label;setTextColor(Color.WHITE);isChecked=uiPrefs.getBoolean(label,true);setOnCheckedChangeListener{_,v->uiPrefs.edit().putBoolean(label,v).apply()}})}
+   listOf("자동연결 활성화","상표 안전 모드","상태 안내 알림").forEach{label->addView(Switch(this@V1HomeActivity).apply{text=label;setTextColor(Color.WHITE);isChecked=uiPrefs.getBoolean(label,true);setOnCheckedChangeListener{_,v->uiPrefs.edit().putBoolean(label,v).apply()}})}
   }
   section("스킨 11종 · 주야간 미리보기"){
-   val preview=HorizonSkinView(this).apply{atmosphere=resolveAtmosphere();setSkin(skin);layoutParams=LinearLayout.LayoutParams(-1,dp(130))}
+   val preview=HorizonSkinView(this@V1HomeActivity).apply{atmosphere=resolveAtmosphere();setSkin(skin);layoutParams=LinearLayout.LayoutParams(-1,dp(130))}
    addView(preview)
    VenueSkinPresets.all.forEach{p->addView(chip(p.title,skin.id==p.id){skin=p;preview.setSkin(p);preview.atmosphere=resolveAtmosphere();preview.invalidate()})}
    addView(txt("시간대",13f,0xffcbd5e1.toInt()).apply{setPadding(0,dp(12),0,dp(5))})
-   addView(LinearLayout(this).apply{orientation=0;listOf("자동" to "auto","낮" to "day","노을" to "sunset","밤" to "night").forEach{(l,v)->addView(chip(l,uiPrefs.getString("time_mode","auto")==v){uiPrefs.edit().putString("time_mode",v).apply();preview.atmosphere=resolveAtmosphere();preview.invalidate()})}})
+   addView(LinearLayout(this@V1HomeActivity).apply{orientation=0;listOf("자동" to "auto","낮" to "day","노을" to "sunset","밤" to "night").forEach{(l,v)->addView(chip(l,uiPrefs.getString("time_mode","auto")==v){uiPrefs.edit().putString("time_mode",v).apply();preview.atmosphere=resolveAtmosphere();preview.invalidate()})}})
    addView(txt("테마",13f,0xffcbd5e1.toInt()).apply{setPadding(0,dp(12),0,dp(5))})
-   addView(LinearLayout(this).apply{orientation=0;listOf("자동" to "auto","라이트" to "light","다크" to "dark").forEach{(l,v)->addView(chip(l,uiPrefs.getString("theme_mode","auto")==v){uiPrefs.edit().putString("theme_mode",v).apply();showTab("설정")})}})
+   addView(LinearLayout(this@V1HomeActivity).apply{orientation=0;listOf("자동" to "auto","라이트" to "light","다크" to "dark").forEach{(l,v)->addView(chip(l,uiPrefs.getString("theme_mode","auto")==v){uiPrefs.edit().putString("theme_mode",v).apply();showTab("설정")})}})
    addView(txt("버튼 상태 미리보기",13f,0xffcbd5e1.toInt()).apply{setPadding(0,dp(12),0,dp(5))})
-   addView(LinearLayout(this).apply{orientation=0;listOf("실제" to null,"대기" to ConnectionVisualState.IDLE,"탐색" to ConnectionVisualState.SCANNING,"안심" to ConnectionVisualState.SECURE_CONNECTED,"보안 주의" to ConnectionVisualState.OPEN_WARNING).forEach{(l,v)->addView(chip(l,previewState==v){previewState=v;showTab("홈")})}})
+   addView(LinearLayout(this@V1HomeActivity).apply{orientation=0;listOf("실제" to null,"대기" to ConnectionVisualState.IDLE,"탐색" to ConnectionVisualState.SCANNING,"안심" to ConnectionVisualState.SECURE_CONNECTED,"보안 주의" to ConnectionVisualState.OPEN_WARNING).forEach{(l,v)->addView(chip(l,previewState==v){previewState=v;showTab("홈")})}})
   }
   section("개발자 · 고급 옵션"){
    addView(button("기존 개발자 진단 화면 열기"){startActivity(Intent(this@V1HomeActivity,MainActivity::class.java))})
@@ -169,7 +169,7 @@ class V1HomeActivity:Activity(){
     Toast.makeText(this@V1HomeActivity,"마스킹된 스냅샷을 복사했습니다.",Toast.LENGTH_SHORT).show()
    })
    snapshotOutput=txt("스냅샷 결과가 여기에 표시됩니다.",11f,0xffcbd5e1.toInt()).apply{typeface=Typeface.MONOSPACE;setPadding(dp(10),dp(10),dp(10),dp(10));background=GradientDrawable().apply{cornerRadius=dp(8).toFloat();setColor(0xff0d1118.toInt())}}
-   val outScroll=ScrollView(this).apply{addView(snapshotOutput)}
+   val outScroll=ScrollView(this@V1HomeActivity).apply{addView(snapshotOutput)}
    addView(outScroll,LinearLayout.LayoutParams(-1,dp(180)))
   }
   body.addView(txt("앱 버전 1.0 · Android Framework Views",11f,0xff8290a0.toInt()).apply{setPadding(0,dp(8),0,dp(12))})
