@@ -15,6 +15,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.widget.*
 import android.net.wifi.WifiManager
+import android.net.wifi.SupplicantState
 import java.util.Calendar
 
 class V1HomeActivity:Activity(){
@@ -100,9 +101,10 @@ class V1HomeActivity:Activity(){
   if(mode=="sunset")return Atmosphere(if(isDark)0xff695365.toInt() else 0xffffbe91.toInt(),if(isDark)0xff414562.toInt() else 0xffcdbedc.toInt(),0xfff59e73.toInt(),false,isDark,isDark)
   return if(isDark)Atmosphere(0xff5e7379.toInt(),0xff7b8d91.toInt(),Color.TRANSPARENT,false,false,true) else Atmosphere(0xfff7f9fc.toInt(),0xffe1eff8.toInt(),0xffbae1f4.toInt(),false,false,false)
  }
+ @Suppress("DEPRECATION")
  private fun actualConnectionState():ConnectionVisualState{
-  val info=runCatching{@Suppress("DEPRECATION") (getSystemService(WIFI_SERVICE) as WifiManager).connectionInfo}.getOrNull()?:return ConnectionVisualState.IDLE
-  if(!info.isConnected)return ConnectionVisualState.IDLE
+  val info=runCatching{(getSystemService(WIFI_SERVICE) as WifiManager).connectionInfo}.getOrNull()?:return ConnectionVisualState.IDLE
+  if(info.supplicantState!=SupplicantState.COMPLETED)return ConnectionVisualState.IDLE
   val ssid=info.ssid?.trim('"')?.takeIf{it.isNotBlank()&&it!="<unknown ssid>"}?:return ConnectionVisualState.IDLE
   val profile=profiles.firstOrNull{it.ssid==ssid}
   return if(profile==null||profile.authType=="OPEN"||profile.tier==4)ConnectionVisualState.OPEN_WARNING else ConnectionVisualState.SECURE_CONNECTED
