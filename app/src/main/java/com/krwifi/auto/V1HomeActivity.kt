@@ -62,6 +62,7 @@ class V1HomeActivity:Activity(){
   listOf("자동연결 활성화","절전 호흡 모션 (A+C)","시간대·위치 동적 스킨","상표 안전 모드 (배포용, 기본 ON)").forEach{t->body.addView(card().apply{addView(txt(t));addView(Switch(this@V1HomeActivity).apply{isChecked=getSharedPreferences("ui",0).getBoolean(t,true);setOnCheckedChangeListener{_,v->getSharedPreferences("ui",0).edit().putBoolean(t,v).apply()}})})}
   body.addView(card().apply{addView(txt("스킨 11종 · 주야간 미리보기",16f));VenueSkinPresets.all.forEach{p->addView(button(p.title){skin=p;home()})}})
   body.addView(button("개발자 · 고급 옵션"){startActivity(Intent(this@V1HomeActivity,MainActivity::class.java))})
+  body.addView(button("권한·BSSID·GPS 1회 스냅샷 복사"){snapshot()})
   body.addView(txt("앱 버전 1.0",12f,0xff6b7280.toInt()))
  }
  private fun append(s:String){runOnUiThread{log.append(s).append('\n');if(::output.isInitialized)output.text=LogRedactor.clean(log.toString())}}
