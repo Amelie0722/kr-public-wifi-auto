@@ -211,6 +211,7 @@ class V1HomeActivity:Activity(){
      }
     }
    }
+   addView(snapshotButton)
    snapshotOutput=txt("스냅샷 결과가 여기에 표시됩니다.",11f,0xffcbd5e1.toInt()).apply{typeface=Typeface.MONOSPACE;setPadding(dp(10),dp(10),dp(10),dp(10));background=GradientDrawable().apply{cornerRadius=dp(8).toFloat();setColor(0xff0d1118.toInt())}}
    val outScroll=ScrollView(this@V1HomeActivity).apply{addView(snapshotOutput)}
    addView(outScroll,LinearLayout.LayoutParams(-1,dp(180)))

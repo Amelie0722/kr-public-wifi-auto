@@ -162,20 +162,17 @@ class DeveloperDiagnosticsController(private val activity: Activity) {
             val requestStarted = SystemClock.elapsedRealtime()
             try {
                 locationManager.getCurrentLocation(provider, cancellation, executor) { location: Location? ->
+                    if (location == null) return@getCurrentLocation
                     if (!completed.compareAndSet(false, true)) return@getCurrentLocation
                     mainHandler.removeCallbacks(timeout)
                     executor.shutdown()
-                    if (location == null) {
-                        deliver("TIMEOUT_8S", "unavailable", "unavailable")
+                    val fixMs = (SystemClock.elapsedRealtime() - requestStarted).coerceAtLeast(0L)
+                    val age = if (location.elapsedRealtimeNanos > 0L) {
+                        (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos).coerceAtLeast(0L) / 1_000_000L
                     } else {
-                        val fixMs = (SystemClock.elapsedRealtime() - requestStarted).coerceAtLeast(0L)
-                        val age = if (location.elapsedRealtimeNanos > 0L) {
-                            (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos).coerceAtLeast(0L) / 1_000_000L
-                        } else {
-                            (System.currentTimeMillis() - location.time).coerceAtLeast(0L)
-                        }
-                        deliver(fixMs.toString(), String.format(Locale.US, "%.1f", location.accuracy), age.toString())
+                        (System.currentTimeMillis() - location.time).coerceAtLeast(0L)
                     }
+                    deliver(fixMs.toString(), String.format(Locale.US, "%.1f", location.accuracy), age.toString())
                 }
             } catch (_: SecurityException) {
                 if (completed.compareAndSet(false, true)) {
