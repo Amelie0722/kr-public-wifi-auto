@@ -82,7 +82,7 @@ class V1HomeActivity:Activity(){
    val b=TextView(this).apply{text=label;gravity=Gravity.CENTER;textSize=14f;setTypeface(typeface,if(tab==label)Typeface.BOLD else Typeface.NORMAL);setTextColor(if(tab==label)0xff2563eb.toInt() else if(dark())Color.WHITE else 0xff344054.toInt());setOnClickListener{showTab(label)}}
    dock.addView(b,LinearLayout.LayoutParams(0,dp(60),1f))
   }
-  val dockWrap=LinearLayout(this).apply{gravity=Gravity.CENTER;setPadding(0,0,0,dp(16));addView(dock,LinearLayout.LayoutParams(-1,dp(60)))}
+  val dockWrap=LinearLayout(this).apply{gravity=Gravity.CENTER;addView(dock,LinearLayout.LayoutParams(-1,dp(60)))}
   root.addView(dockWrap)
   setContentView(root)
   when(tab){"홈"->home(); "목록"->listing();else->settings()}
@@ -107,6 +107,8 @@ class V1HomeActivity:Activity(){
   body.addView(txt("주변 공간 대기 중",18f).apply{setPadding(0,dp(10),0,dp(4));setTypeface(typeface,Typeface.BOLD)})
   body.addView(txt("확인된 네트워크가 없으면 연결 상태를 추측하지 않습니다.",12f,0xff8290a0.toInt()))
   pulse=PulseActionButtonView(this).apply{setState(previewState?:ConnectionVisualState.IDLE);layoutParams=LinearLayout.LayoutParams(-1,dp(164))}
+  pulse.isClickable=true
+  pulse.setOnClickListener{if(previewState==ConnectionVisualState.OPEN_WARNING){Toast.makeText(this,"개방형 네트워크는 보안 주의가 필요합니다.",Toast.LENGTH_LONG).show()}else{showTab("목록")}}
   body.addView(pulse)
   body.addView(txt(if((previewState?:ConnectionVisualState.IDLE)==ConnectionVisualState.OPEN_WARNING)"보안 주의" else "연결 상태는 실제 확인 결과만 표시합니다.",14f,if((previewState?:ConnectionVisualState.IDLE)==ConnectionVisualState.OPEN_WARNING)0xfff59e0b.toInt() else 0xff8290a0.toInt()).apply{gravity=Gravity.CENTER})
   body.addView(txt("장소 스킨 빠른 선택",13f).apply{setPadding(0,dp(12),0,dp(8))})
