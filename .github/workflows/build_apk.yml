@@ -41,9 +41,9 @@ jobs:
           KEYSTORE_PATH="${{ runner.temp }}/stable-debug.keystore"
           status() {
             if [ -n "$2" ]; then
-              printf '%s=SET\\n' "$1"
+              printf '%s=SET\n' "$1"
             else
-              printf '%s=MISSING\\n' "$1"
+              printf '%s=MISSING\n' "$1"
             fi
           }
           status SIGNING_KEYSTORE_BASE64 "$SIGNING_KEYSTORE_BASE64"
@@ -97,13 +97,13 @@ jobs:
 
           VERIFY_OUTPUT="$("$APKSIGNER" verify --print-certs "$APK_PATH" 2>&1)" || {
             echo "apksigner APK 서명 검증 실패:"
-            printf '%s\\n' "$VERIFY_OUTPUT"
+            printf '%s\n' "$VERIFY_OUTPUT"
             exit 1
           }
-          FINGERPRINT="$(printf '%s\\n' "$VERIFY_OUTPUT" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print $2; exit}')"
+          FINGERPRINT="$(printf '%s\n' "$VERIFY_OUTPUT" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/{print $2; exit}')"
           if [ -z "$FINGERPRINT" ]; then
             echo "apksigner 출력에서 Signer #1 certificate SHA-256 digest 추출 실패:"
-            printf '%s\\n' "$VERIFY_OUTPUT"
+            printf '%s\n' "$VERIFY_OUTPUT"
             exit 1
           fi
           echo "sha256=$FINGERPRINT" >> "$GITHUB_OUTPUT"
