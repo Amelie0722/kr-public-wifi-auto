@@ -112,6 +112,7 @@ class V1HomeActivity:Activity(){
   val actual=actualConnectionState()
   val displayed=previewState?:actual
   val at=resolveAtmosphere()
+  root.background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(at.top,at.bottom))
   horizon=HorizonSkinView(this@V1HomeActivity).apply{atmosphere=at;setSkin(skin);layoutParams=LinearLayout.LayoutParams(-1,dp(300))}
   body.addView(horizon)
   body.addView(txt("주변 공간 대기 중",18f).apply{setPadding(0,dp(10),0,dp(4));setTypeface(typeface,Typeface.BOLD)})
