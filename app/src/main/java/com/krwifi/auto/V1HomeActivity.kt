@@ -44,7 +44,7 @@ class V1HomeActivity:Activity(){
  private fun button(s:String,fn:()->Unit)=Button(this).apply{text=s;isAllCaps=false;setOnClickListener{fn()};minHeight=dp(44)}
  private fun card()=LinearLayout(this@V1HomeActivity).apply{orientation=1;setPadding(dp(16),dp(14),dp(16),dp(14));background=GradientDrawable().apply{cornerRadius=dp(16).toFloat();setColor(0xff1c222d.toInt())}}
  private fun chip(s:String,active:Boolean=false,fn:()->Unit)=TextView(this@V1HomeActivity).apply{text=s;textSize=13f;gravity=Gravity.CENTER;setPadding(dp(14),dp(9),dp(14),dp(9));setTextColor(if(active)Color.WHITE else if(dark())0xffdbe4ee.toInt() else 0xff344054.toInt());background=GradientDrawable().apply{cornerRadius=dp(20).toFloat();setColor(if(active)0xff2563eb.toInt() else if(dark())0xff303a49.toInt() else 0xffe8eef5.toInt())};setOnClickListener{fn()}}
- private fun appendLog(value:String){val safe=LogRedactor.clean(value);log.append(safe).append('\n');if(::snapshotOutput.isInitialized)snapshotOutput.text=LogRedactor.clean(log.toString())}
+ private fun appendLog(value:String){val safe=LogRedactor.clean(value);runOnUiThread{log.append(safe).append('\n');if(::snapshotOutput.isInitialized)snapshotOutput.text=LogRedactor.clean(log.toString())}}
  override fun onCreate(b:Bundle?){
   super.onCreate(b)
   if(Build.VERSION.SDK_INT>=30)window.setDecorFitsSystemWindows(false)
