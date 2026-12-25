@@ -121,6 +121,7 @@ class PulseActionButtonView(context:Context):View(context) {
  }
  private fun animate(duration:Long,repeat:Boolean){animator=ValueAnimator.ofFloat(0f,1f).apply{this.duration=duration;repeatCount=if(repeat)ValueAnimator.INFINITE else 0;interpolator=LinearInterpolator();addUpdateListener{phase=it.animatedValue as Float;invalidate()};start()}}
  fun stop(){animator?.let{it.cancel();it.removeAllUpdateListeners();it.removeAllListeners()};animator=null;burstAnimator?.let{it.cancel();it.removeAllUpdateListeners();it.removeAllListeners()};burstAnimator=null}
+ fun resumeAnimations(){val current=state;state=ConnectionVisualState.IDLE;setState(current)}
  override fun onDraw(c:Canvas){
   super.onDraw(c);val cx=width/2f;val cy=height/2f;val r=minOf(width,height)*.31f
   val accent=when(state){ConnectionVisualState.SECURE_CONNECTED->0xff34d399.toInt();ConnectionVisualState.OPEN_WARNING->0xfff59e0b.toInt();ConnectionVisualState.SCANNING->0xff60a5fa.toInt();else->0xff64748b.toInt()}
