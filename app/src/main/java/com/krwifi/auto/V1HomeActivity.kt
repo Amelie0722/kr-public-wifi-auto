@@ -200,6 +200,7 @@ class V1HomeActivity:Activity(){
   }
   body.addView(txt("앱 버전 1.0 · Android Framework Views",11f,0xff8290a0.toInt()).apply{setPadding(0,dp(8),0,dp(12))})
  }
+ override fun onResume(){super.onResume();if(::pulse.isInitialized)pulse.resumeAnimations()}
  override fun onPause(){if(::pulse.isInitialized)pulse.stop();super.onPause()}
  override fun onDestroy(){if(::pulse.isInitialized)pulse.stop();super.onDestroy()}
 }
