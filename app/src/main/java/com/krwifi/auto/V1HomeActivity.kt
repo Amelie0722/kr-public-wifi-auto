@@ -77,7 +77,7 @@ class V1HomeActivity:Activity(){
    currentInsets=ins
    val bars=ins.getInsets(WindowInsets.Type.systemBars())
    v.setPadding(dp(20),bars.top,dp(20),0)
-   (dock.layoutParams as? LinearLayout.LayoutParams)?.let{it.bottomMargin=bars.bottom+dp(16);dock.layoutParams=it}
+   (dock.parent as? View)?.let{container->(container.layoutParams as? LinearLayout.LayoutParams)?.let{lp->lp.bottomMargin=bars.bottom+dp(8);container.layoutParams=lp}}
    scroll.setPadding(0,0,0,dp(92)+bars.bottom)
    ins
   }
@@ -127,17 +127,17 @@ class V1HomeActivity:Activity(){
  }
 
  private fun refreshHomeFromWifi(scanning:Boolean=false) {
-  if(!::pulse.isInitialized || !::horizon.isInitialized) return
+  if(!::pulse.isInitialized || !::venueLabel.isInitialized) return
   val info=liveWifiInfo()
   val selectedSkin=resolveDisplayedSkin(info)
-  val actual=SkinMatchResolver.resolveVisualState(scanning,isLiveConnected(info),
-   runCatching{info?.currentSecurityType}.getOrNull())
+  val sec=runCatching{info?.currentSecurityType}.getOrNull()
+  val connected=isLiveConnected(info)
+  val actual=when{!connected->if(scanning)ConnectionVisualState.SCANNING else ConnectionVisualState.IDLE;sec==null||sec==0->ConnectionVisualState.OPEN_WARNING;else->SkinMatchResolver.resolveVisualState(scanning,connected,sec)}
   val displayed=previewState?:actual
   skin=selectedSkin
-  horizon.setSkin(selectedSkin)
+  (pulse.parent as? ViewGroup)?.let{ /* scene remains owned by the home hierarchy */ }
   pulse.setState(displayed)
-  if(::venueLabel.isInitialized) venueLabel.text =
-   if(SkinMatchResolver.trademarkSafeMode) SkinMatchResolver.safeLabel(selectedSkin) else selectedSkin.title
+  if(::venueLabel.isInitialized) venueLabel.text = if(SkinMatchResolver.trademarkSafeMode) SkinMatchResolver.safeLabel(selectedSkin) else selectedSkin.title
   if(::connectionLabel.isInitialized) connectionLabel.text=when(displayed) {
    ConnectionVisualState.IDLE->"연결 상태는 실제 확인 결과만 표시합니다."
    ConnectionVisualState.SCANNING->"주변 네트워크 탐색 중"
@@ -148,51 +148,65 @@ class V1HomeActivity:Activity(){
  private fun home(){
   val info=liveWifiInfo()
   val initialSkin=resolveDisplayedSkin(info)
-  val actual=SkinMatchResolver.resolveVisualState(false,isLiveConnected(info),runCatching{info?.currentSecurityType}.getOrNull())
+  val securityType=runCatching{info?.currentSecurityType}.getOrNull()
+  val connected=isLiveConnected(info)
+  val actual=when{
+   !connected->ConnectionVisualState.IDLE
+   securityType==null || securityType==0->ConnectionVisualState.OPEN_WARNING
+   else->SkinMatchResolver.resolveVisualState(false,connected,securityType)
+  }
   val displayed=previewState?:actual
   val at=resolveAtmosphere()
-  root.background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,intArrayOf(at.top,at.bottom))
   skin=initialSkin
-  horizon=HorizonSkinView(this@V1HomeActivity).apply{atmosphere=at;setSkin(initialSkin);trademarkSafeMode=SkinMatchResolver.trademarkSafeMode;layoutParams=LinearLayout.LayoutParams(-1,dp(300))}
-  body.addView(horizon)
-  venueLabel=txt(if(SkinMatchResolver.trademarkSafeMode)SkinMatchResolver.safeLabel(initialSkin) else initialSkin.title,18f).apply{setPadding(0,dp(10),0,dp(4));setTypeface(typeface,Typeface.BOLD)}
-  body.addView(venueLabel)
-  body.addView(txt("확인된 네트워크가 없으면 연결 상태를 추측하지 않습니다.",12f,0xff8290a0.toInt()))
-  pulse=PulseActionButtonView(this@V1HomeActivity).apply{setState(displayed);layoutParams=LinearLayout.LayoutParams(-1,dp(164))}
-  pulse.isClickable=true
-  pulse.setOnClickListener{
-    if(displayed==ConnectionVisualState.OPEN_WARNING){Toast.makeText(this@V1HomeActivity,"개방형 또는 미등록 네트워크입니다. 보안 주의를 확인하세요.",Toast.LENGTH_LONG).show()}
-    else{
-     previewState=null
-     isSyncing=true
-     refreshHomeFromWifi(scanning=true)
-     val chosen=selected.toSet()
-     Thread{
-      val result=runCatching{WifiEngine(this@V1HomeActivity){appendLog(it)}.sync(profiles,chosen)}
-      runOnUiThread{
-       if(!isFinishing){
-        isSyncing=false
-        refreshHomeFromWifi(scanning=false)
-        Toast.makeText(this@V1HomeActivity,if(result.isSuccess)"연결 제안 처리 완료: ${result.getOrDefault(0)}개 · 실제 연결 상태를 확인하세요." else "연결 제안 처리 실패",Toast.LENGTH_LONG).show()
-       }
-      }
-     }.start()
-    }
-   }
-  body.addView(pulse)
-  connectionLabel=txt(when(displayed){ConnectionVisualState.OPEN_WARNING->"보안 주의 · 암호화 확인 불가";ConnectionVisualState.SECURE_CONNECTED->"암호화 연결 확인";ConnectionVisualState.SCANNING->"주변 네트워크 탐색 중";else->"연결 상태는 실제 확인 결과만 표시합니다."},14f,if(displayed==ConnectionVisualState.OPEN_WARNING)0xfff59e0b.toInt() else 0xff8290a0.toInt()).apply{gravity=Gravity.CENTER}
-  body.addView(connectionLabel)
-  body.addView(txt("장소 스킨 빠른 선택",13f).apply{setPadding(0,dp(12),0,dp(8))})
-  val chips=LinearLayout(this@V1HomeActivity).apply{orientation=LinearLayout.HORIZONTAL}
-  listOf("KTX" to "rail","지하철" to "subway","카페" to "cafe","공항" to "airport").forEach{(label,id)->
-   chips.addView(chip(label,skin.id==id){
-    if(uiPrefs.getBoolean("manual_skin_preview",false)) skin=VenueSkinPresets.all.first{it.id==id}
-    else SkinMatchResolver.setManualChipOverride(id,liveSsid(liveWifiInfo()))
-    showTab("홈")
-   },LinearLayout.LayoutParams(0,dp(44),1f))
+  root.removeAllViews()
+  root.setPadding(0,0,0,0)
+  root.setBackgroundColor(at.top)
+  val scene=FrameLayout(this@V1HomeActivity)
+  val atmosphereView=AtmosphereViews(this@V1HomeActivity).apply{
+   setAtmosphere(at);setSkin(initialSkin);horizon.trademarkSafeMode=SkinMatchResolver.trademarkSafeMode
   }
-  body.addView(chips)
-  body.addView(button("Wi-Fi 목록 확인"){showTab("목록")})
+  scene.addView(atmosphereView,FrameLayout.LayoutParams(-1,-1))
+  val header=LinearLayout(this@V1HomeActivity).apply{orientation=1;setPadding(dp(24),dp(18),dp(24),0)}
+  venueLabel=txt(if(SkinMatchResolver.trademarkSafeMode)SkinMatchResolver.safeLabel(initialSkin) else initialSkin.title,20f).apply{setTypeface(typeface,Typeface.BOLD);setTextColor(if(at.dark)Color.WHITE else 0xff172b40.toInt())}
+  connectionLabel=txt("",12f,if(displayed==ConnectionVisualState.OPEN_WARNING)0xfff59e0b.toInt() else if(at.dark)0xffcbd5e1.toInt() else 0xff52677a.toInt())
+  connectionLabel.text=when(displayed){ConnectionVisualState.IDLE->"연결 대기";ConnectionVisualState.SCANNING->"주변 네트워크 탐색 중";ConnectionVisualState.SECURE_CONNECTED->"암호화 연결 확인";ConnectionVisualState.OPEN_WARNING->"보안 주의 · 개방형 또는 확인 불가"}
+  header.addView(venueLabel);header.addView(connectionLabel)
+  scene.addView(header,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
+  pulse=PulseActionButtonView(this@V1HomeActivity).apply{setState(displayed);isClickable=true}
+  pulse.setOnClickListener{
+   val live=liveWifiInfo()
+   val sec=runCatching{live?.currentSecurityType}.getOrNull()
+   if(isLiveConnected(live)&&(sec==null||sec==0)){
+    pulse.setState(ConnectionVisualState.OPEN_WARNING)
+    Toast.makeText(this@V1HomeActivity,"개방형 또는 보안 확인 불가 네트워크입니다.",Toast.LENGTH_LONG).show()
+   }else{
+    previewState=null;isSyncing=true;refreshHomeFromWifi(scanning=true)
+    val chosen=selected.toSet()
+    Thread{
+     val result=runCatching{WifiEngine(this@V1HomeActivity){appendLog(it)}.sync(profiles,chosen)}
+     runOnUiThread{if(!isFinishing){isSyncing=false;refreshHomeFromWifi(false);Toast.makeText(this@V1HomeActivity,if(result.isSuccess)"연결 제안 처리 완료: ${result.getOrDefault(0)}개" else "연결 제안 처리 실패",Toast.LENGTH_LONG).show()}}
+    }.start()
+   }
+  }
+  val center=FrameLayout.LayoutParams(dp(220),dp(220),Gravity.CENTER)
+  scene.addView(pulse,center)
+  val placeChip=TextView(this@V1HomeActivity).apply{
+   text=if(SkinMatchResolver.trademarkSafeMode)SkinMatchResolver.safeLabel(initialSkin) else initialSkin.title
+   textSize=12f;gravity=Gravity.CENTER;setTextColor(if(at.dark)Color.WHITE else 0xff24384a.toInt());setPadding(dp(18),dp(9),dp(18),dp(9))
+   background=GradientDrawable().apply{cornerRadius=dp(20).toFloat();setColor(if(at.dark)0x99303d4e.toInt() else 0xbfffffff.toInt());setStroke(dp(1),if(at.dark)0x557b8d9a else 0x66ffffff)}
+  }
+  scene.addView(placeChip,FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply{bottomMargin=dp(30)})
+  root.addView(scene,LinearLayout.LayoutParams(-1,0,1f))
+  val oldParent=dock.parent as? android.view.ViewGroup
+  oldParent?.removeView(dock)
+  dock.removeAllViews()
+  dock.applyTheme(at.dark)
+  listOf("홈","목록","설정").forEach{label->
+   val b=TextView(this@V1HomeActivity).apply{text=label;gravity=Gravity.CENTER;textSize=14f;setTypeface(typeface,if(label=="홈")Typeface.BOLD else Typeface.NORMAL);setTextColor(if(label=="홈")0xff2563eb.toInt() else if(at.dark)Color.WHITE else 0xff344054.toInt());setOnClickListener{showTab(label)}}
+   dock.addView(b,LinearLayout.LayoutParams(0,dp(60),1f))
+  }
+  val dockWrap=FrameLayout(this@V1HomeActivity).apply{setPadding(dp(20),0,dp(20),dp(8));addView(dock,FrameLayout.LayoutParams(-1,dp(60)))}
+  root.addView(dockWrap,LinearLayout.LayoutParams(-1,dp(68)))
  }
  private fun listing(){
   fun group(title:String,items:List<Profile>,mode:Int){
