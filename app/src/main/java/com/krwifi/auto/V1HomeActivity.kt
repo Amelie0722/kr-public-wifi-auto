@@ -252,11 +252,11 @@ class V1HomeActivity:Activity(){
    })
   }
   section("스킨 11종 · 주야간 미리보기"){
-   val preview=HorizonSkinView(this@V1HomeActivity).apply{atmosphere=resolveAtmosphere();setSkin(skin);layoutParams=LinearLayout.LayoutParams(-1,dp(130))}
+   val preview=HorizonSkinView(this@V1HomeActivity).apply{setAtmosphere(resolveAtmosphere());setSkin(skin);layoutParams=LinearLayout.LayoutParams(-1,dp(130))}
    addView(preview)
-   VenueSkinPresets.all.forEach{p->addView(chip(if(SkinMatchResolver.trademarkSafeMode)SkinMatchResolver.safeLabel(p) else p.title,skin.id==p.id){skin=p;preview.setSkin(p);preview.atmosphere=resolveAtmosphere();preview.invalidate();uiPrefs.edit().putBoolean("manual_skin_preview",true).apply()})}
+   VenueSkinPresets.all.forEach{p->addView(chip(if(SkinMatchResolver.trademarkSafeMode)SkinMatchResolver.safeLabel(p) else p.title,skin.id==p.id){skin=p;preview.setSkin(p);preview.setAtmosphere(resolveAtmosphere());preview.invalidate();uiPrefs.edit().putBoolean("manual_skin_preview",true).apply()})}
    addView(txt("시간대",13f,0xffcbd5e1.toInt()).apply{setPadding(0,dp(12),0,dp(5))})
-   addView(LinearLayout(this@V1HomeActivity).apply{orientation=0;listOf("자동" to "auto","낮" to "day","노을" to "sunset","밤" to "night").forEach{(l,v)->addView(chip(l,uiPrefs.getString("time_mode","auto")==v){uiPrefs.edit().putString("time_mode",v).apply();preview.atmosphere=resolveAtmosphere();preview.invalidate()})}})
+   addView(LinearLayout(this@V1HomeActivity).apply{orientation=0;listOf("자동" to "auto","낮" to "day","노을" to "sunset","밤" to "night").forEach{(l,v)->addView(chip(l,uiPrefs.getString("time_mode","auto")==v){uiPrefs.edit().putString("time_mode",v).apply();preview.setAtmosphere(resolveAtmosphere());preview.invalidate()})}})
    addView(txt("테마",13f,0xffcbd5e1.toInt()).apply{setPadding(0,dp(12),0,dp(5))})
    addView(LinearLayout(this@V1HomeActivity).apply{orientation=0;listOf("자동" to "auto","라이트" to "light","다크" to "dark").forEach{(l,v)->addView(chip(l,uiPrefs.getString("theme_mode","auto")==v){uiPrefs.edit().putString("theme_mode",v).apply();showTab("설정")})}})
    addView(txt("버튼 상태 미리보기",13f,0xffcbd5e1.toInt()).apply{setPadding(0,dp(12),0,dp(5))})
