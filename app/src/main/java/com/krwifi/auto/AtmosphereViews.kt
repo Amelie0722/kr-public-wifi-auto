@@ -1,60 +1,104 @@
 package com.krwifi.auto
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.*
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.view.View
-import android.animation.ValueAnimator
 import android.view.animation.LinearInterpolator
+import android.widget.LinearLayout
 import java.util.Calendar
 
 enum class AtmospherePeriod { DAY, SUNSET, NIGHT }
-data class Atmosphere(val top:Int,val bottom:Int,val aura:Int,val stars:Boolean,val windows:Boolean)
+data class Atmosphere(val top:Int,val bottom:Int,val aura:Int,val stars:Boolean,val windows:Boolean,val dark:Boolean=false)
 object HomeAtmosphereResolver {
  fun resolve(context:Context, now:Calendar=Calendar.getInstance()):Atmosphere {
   val h=now.get(Calendar.HOUR_OF_DAY)
   val period=when { h in 6..16->AtmospherePeriod.DAY; h in 17..19->AtmospherePeriod.SUNSET; else->AtmospherePeriod.NIGHT }
-  val night=(context.resources.configuration.uiMode and 0x30)==0x20
+  val dark=(context.resources.configuration.uiMode and 0x30)==0x20
   return when(period) {
-   AtmospherePeriod.DAY -> if(night) Atmosphere(Color.rgb(94,115,121),Color.rgb(123,141,145),Color.TRANSPARENT,false,false) else Atmosphere(Color.rgb(247,249,252),Color.rgb(225,239,248),Color.rgb(186,225,244),false,false)
-   AtmospherePeriod.SUNSET -> Atmosphere(if(night) Color.rgb(93,91,104) else Color.rgb(255,211,181),if(night) Color.rgb(112,94,104) else Color.rgb(248,225,195),Color.rgb(245,158,115),false,night)
-   AtmospherePeriod.NIGHT -> if(night) Atmosphere(Color.rgb(13,19,33),Color.rgb(28,43,62),Color.rgb(33,54,83),true,true) else Atmosphere(Color.rgb(229,236,247),Color.rgb(243,246,251),Color.rgb(210,224,244),true,true)
+   AtmospherePeriod.DAY -> if(dark) Atmosphere(Color.rgb(94,115,121),Color.rgb(123,141,145),Color.TRANSPARENT,false,false,true) else Atmosphere(Color.rgb(247,249,252),Color.rgb(225,239,248),Color.rgb(186,225,244),false,false)
+   AtmospherePeriod.SUNSET -> Atmosphere(if(dark)Color.rgb(105,83,101) else Color.rgb(255,190,145),if(dark)Color.rgb(65,69,98) else Color.rgb(205,190,220),Color.rgb(245,158,115),false,dark,dark)
+   AtmospherePeriod.NIGHT -> if(dark) Atmosphere(Color.rgb(13,19,33),Color.rgb(28,43,62),Color.rgb(33,54,83),true,true,true) else Atmosphere(Color.rgb(229,236,247),Color.rgb(243,246,251),Color.rgb(210,224,244),true,true)
   }
  }
 }
 data class VenueSkinPreset(val id:String,val title:String,val label:String)
 object VenueSkinPresets {
  val all=listOf(
-  VenueSkinPreset("rail","KTX·SRT 열차","열차"),VenueSkinPreset("subway","지하철 승강장","지하철"),VenueSkinPreset("groundrail","지상철·한강철교","철교"),
+  VenueSkinPreset("rail","KTX·SRT 열차","KTX"),VenueSkinPreset("subway","지하철 승강장","지하철"),VenueSkinPreset("groundrail","지상철·한강철교","철교"),
   VenueSkinPreset("bus","시내·고속버스","버스"),VenueSkinPreset("airport","공항·터미널","공항"),VenueSkinPreset("public","관공서·도서관·공원","공공장소"),
   VenueSkinPreset("cafe","프랜차이즈 카페","카페"),VenueSkinPreset("mall","대형마트·복합쇼핑몰","쇼핑"),VenueSkinPreset("store","편의점·푸드·영화관","생활"),
   VenueSkinPreset("campus","병원·대학교 캠퍼스","캠퍼스"),VenueSkinPreset("open","미등록·개방형","일반")
  )
 }
+enum class ConnectionVisualState { IDLE, SCANNING, SECURE_CONNECTED, OPEN_WARNING }
 class HorizonSkinView(context:Context):View(context) {
- var atmosphere=HomeAtmosphereResolver.resolve(context); var preset=VenueSkinPresets.all.last()
- private val paint=Paint(3); private val path=Path()
+ var atmosphere=HomeAtmosphereResolver.resolve(context)
+ var preset=VenueSkinPresets.all.last()
+ var trademarkSafeMode=true
+ private val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+ private val path=Path()
+ private var cachedBitmap:Bitmap?=null
+ private var cachedPreset=""
+ fun setSkin(value:VenueSkinPreset){preset=value;cachedBitmap=null;invalidate()}
+ private fun dp(v:Float)=v*resources.displayMetrics.density
  override fun onDraw(c:Canvas) {
-  super.onDraw(c); val w=width.toFloat();val h=height.toFloat()
+  super.onDraw(c);val w=width.toFloat();val h=height.toFloat();if(w<=0||h<=0)return
+  // L1: one continuous sky, no card boundary.
   paint.shader=LinearGradient(0f,0f,0f,h,atmosphere.top,atmosphere.bottom,Shader.TileMode.CLAMP);c.drawRect(0f,0f,w,h,paint);paint.shader=null
-  paint.color=atmosphere.aura;paint.alpha=65;c.drawCircle(w*.5f,h*.48f,w*.7f,paint);paint.alpha=255
-  if(atmosphere.stars){paint.color=if(atmosphere.top==Color.rgb(13,19,33)) Color.WHITE else Color.rgb(255,255,255);for(i in 0..17)c.drawCircle((i*73%w.toInt().coerceAtLeast(1)).toFloat(),(i*31% (h*.55f).toInt().coerceAtLeast(1)).toFloat(),1.3f,paint)}
-  val horizon=h*.72f;paint.color=if(atmosphere.top==Color.rgb(13,19,33))0xff52677d.toInt() else 0xff9aafbd.toInt();paint.style=Paint.Style.STROKE;paint.strokeWidth=resources.displayMetrics.density*1.5f
-  path.reset();path.moveTo(0f,horizon);path.cubicTo(w*.22f,horizon-18,w*.34f,horizon+8,w*.52f,horizon);path.cubicTo(w*.7f,horizon-12,w*.82f,horizon+8,w,horizon-3);c.drawPath(path,paint);paint.style=Paint.Style.FILL
-  for(i in 0..8){val x=w*.08f+i*w*.105f;val y=horizon+12+(i%3)*9;paint.color=if(atmosphere.windows)0xffffc477.toInt() else 0x338ca6b5;c.drawRoundRect(x,y,x+7,y+9,2f,2f,paint)}
+  // L2: celestial / daytime aura.
+  if(atmosphere.stars){
+   paint.color=Color.WHITE
+   for(i in 0..21){val x=(i*73%w.toInt().coerceAtLeast(1)).toFloat();val y=(i*31%(h*.52f).toInt().coerceAtLeast(1)).toFloat();c.drawCircle(x,y,if(i%4==0)dp(1.7f) else dp(1f),paint)}
+   val cx=w*.78f;val cy=h*.19f;paint.color=0xfffff1cf.toInt();c.drawCircle(cx,cy,dp(13f),paint);paint.color=atmosphere.top;c.drawCircle(cx+dp(6f),cy-dp(4f),dp(12f),paint)
+  }else if(!atmosphere.dark){
+   paint.shader=RadialGradient(w*.28f,h*.35f,w*.52f,intArrayOf(0x55b8dff5,0x00b8dff5),null,Shader.TileMode.CLAMP);c.drawRect(0f,0f,w,h,paint);paint.shader=null
+   paint.shader=RadialGradient(w*.82f,h*.42f,w*.38f,intArrayOf(0x33f4d8c9,0x00f4d8c9),null,Shader.TileMode.CLAMP);c.drawRect(0f,0f,w,h,paint);paint.shader=null
+  }
+  // L3: transparent WebP slot, with vector silhouette fallback.
+  val bitmap=asset()
+  if(bitmap!=null){val scale=minOf(w/bitmap.width,h/bitmap.height);val bw=bitmap.width*scale;val bh=bitmap.height*scale;val dst=RectF((w-bw)/2f,h-bh,w/2f+bw/2f,h);paint.alpha=255;c.drawBitmap(bitmap,null,dst,paint)}
+  else drawVectorSilhouette(c,w,h)
+  // L4: warm lights only at night in either theme.
+  if(atmosphere.windows){
+   paint.color=0xfff59e0b.toInt()
+   for(i in 0..12){val x=w*.08f+i*w*.067f;val y=h*.72f+(i%4)*dp(8f);c.drawRoundRect(x,y,x+dp(5f),y+dp(7f),dp(1f),dp(1f),paint)}
+   paint.color=0xfffbbf24.toInt();c.drawCircle(w*.14f,h*.89f,dp(2.5f),paint);c.drawCircle(w*.86f,h*.89f,dp(2.5f),paint)
+  }
+  // L5: subtle readability scrim.
+  paint.shader=LinearGradient(0f,0f,0f,h,intArrayOf(0x22000000,0x00000000,0x33000000),floatArrayOf(0f,.55f,1f),Shader.TileMode.CLAMP);c.drawRect(0f,0f,w,h,paint);paint.shader=null
  }
-}
-class GlassDockView(context:Context):android.widget.LinearLayout(context) {
- init { orientation=HORIZONTAL;gravity=android.view.Gravity.CENTER;setPadding(8,4,8,4);background=GradientDrawable().apply{shape=GradientDrawable.RECTANGLE;cornerRadius=30f;setColor(0x99ffffff.toInt());setStroke((resources.displayMetrics.density).toInt().coerceAtLeast(1),0x66ffffff)} }
+ private fun asset():Bitmap? {
+  if(cachedPreset==preset.id)return cachedBitmap
+  cachedPreset=preset.id
+  val id=resources.getIdentifier("skin_${preset.id}","drawable",context.packageName)
+  cachedBitmap=if(id==0)null else runCatching{val d=resources.getDrawable(id,context.theme);(d as? BitmapDrawable)?.bitmap}.getOrNull()
+  return cachedBitmap
+ }
+ private fun drawVectorSilhouette(c:Canvas,w:Float,h:Float){
+  val base=h*.76f
+  paint.color=if(atmosphere.dark)0xff24364a.toInt() else if(atmosphere.top==Color.rgb(94,115,121))0xff526b70.toInt() else 0xff9eb6c3.toInt()
+  val n=when(preset.id){"rail"->3;"subway"->5;"groundrail"->4;"bus"->2;"airport"->3;"public"->4;"cafe"->4;"mall"->3;"store"->5;"campus"->4;else->3}
+  when(preset.id){
+   "rail"->{c.drawRoundRect(w*.08f,base-h*.20f,w*.92f,base,dp(18f),dp(18f),paint);for(i in 0..5)c.drawRoundRect(w*.16f+i*w*.12f,base-h*.16f,w*.23f+i*w*.12f,base-h*.08f,dp(3f),dp(3f),Paint(paint).apply{color=0x668ca6b5})}
+   "subway"->{c.drawRect(w*.06f,base-h*.10f,w*.94f,base,paint);c.drawRect(w*.13f,base-h*.36f,w*.87f,base-h*.10f,paint);for(i in 0..4)c.drawRect(w*.17f+i*w*.15f,base-h*.33f,w*.23f+i*w*.15f,base-h*.16f,Paint(paint).apply{color=0x668ca6b5})}
+   "groundrail"->{c.drawRect(0f,base-h*.06f,w,base,paint);for(i in 0..4)c.drawRect(i*w*.25f,base-h*.34f,i*w*.25f+dp(5f),base,paint);c.drawRect(0f,base-h*.34f,w,base-h*.30f,paint)}
+   "bus"->{c.drawRoundRect(w*.18f,base-h*.34f,w*.82f,base,dp(18f),dp(18f),paint);c.drawRect(w*.25f,base-h*.28f,w*.75f,base-h*.14f,Paint(paint).apply{color=0x668ca6b5})}
+   "airport"->{c.drawRect(w*.08f,base-h*.18f,w*.92f,base,paint);c.drawRect(w*.18f,base-h*.43f,w*.82f,base-h*.18f,paint);c.drawRect(w*.46f,base-h*.60f,w*.54f,base-h*.43f,paint)}
+   "public","campus"->{for(i in 0 until n){val x=w*.08f+i*w*.22f;c.drawRect(x,base-h*(.18f+(i%2)*.08f),x+w*.18f,base,paint)}}
+   "cafe","store"->{for(i in 0 until n){val x=w*.06f+i*w*.22f;c.drawRoundRect(x,base-h*.25f,x+w*.17f,base,dp(5f),dp(5f),paint);c.drawRect(x+w*.02f,base-h*.21f,x+w*.15f,base-h*.11f,Paint(paint).apply{color=0x668ca6b5})}}
+   "mall"->{c.drawRoundRect(w*.08f,base-h*.39f,w*.92f,base,dp(8f),dp(8f),paint);for(i in 0..3)c.drawRect(w*.16f+i*w*.18f,base-h*.32f,w*.27f+i*w*.18f,base-h*.18f,Paint(paint).apply{color=0x668ca6b5})}
+   else->{for(i in 0 until n){val x=w*.08f+i*w*.27f;c.drawRect(x,base-h*(.18f+(i%2)*.07f),x+w*.20f,base,paint)}}
+  }
+  paint.color=if(atmosphere.dark)0xff344b60.toInt() else 0xff829eaa.toInt();c.drawRect(0f,base,w,h,paint)
+ }
 }
 
-interface SkinAssetLoader { fun load(context:Context,preset:VenueSkinPreset):Bitmap? }
-object DrawableSkinAssetLoader:SkinAssetLoader {
- private val cache=android.util.LruCache<String,Bitmap>(8)
- override fun load(context:Context,preset:VenueSkinPreset):Bitmap? {
-  cache.get(preset.id)?.let{return it}
-  val id=context.resources.getIdentifier("skin_${preset.id}","drawable",context.packageName)
-  if(id==0)return null
-  return runCatching{BitmapFactory.decodeResource(context.resources,id)}.getOrNull()?.also{cache.put(preset.id,it)}
- }
+class GlassDockView(context:Context):LinearLayout(context) {
+ init {orientation=HORIZONTAL;gravity=android.view.Gravity.CENTER;setPadding(8,4,8,4);background=GradientDrawable().apply{shape=GradientDrawable.RECTANGLE;cornerRadius=30f*resources.displayMetrics.density;setColor(0xbfffffff.toInt());setStroke((resources.displayMetrics.density).toInt().coerceAtLeast(1),0x66ffffff)}}
+ fun applyTheme(dark:Boolean){background=GradientDrawable().apply{shape=GradientDrawable.RECTANGLE;cornerRadius=30f*resources.displayMetrics.density;setColor(if(dark)0xd91b2430.toInt() else 0xbfffffff.toInt());setStroke(resources.displayMetrics.density.toInt().coerceAtLeast(1),if(dark)0x557b8d9a else 0x66ffffff)}}
 }
+
