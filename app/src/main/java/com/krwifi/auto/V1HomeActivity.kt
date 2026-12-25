@@ -82,7 +82,7 @@ class V1HomeActivity:Activity(){
    val b=TextView(this).apply{text=label;gravity=Gravity.CENTER;textSize=14f;setTypeface(typeface,if(tab==label)Typeface.BOLD else Typeface.NORMAL);setTextColor(if(tab==label)0xff2563eb.toInt() else if(dark())Color.WHITE else 0xff344054.toInt());setOnClickListener{showTab(label)}}
    dock.addView(b,LinearLayout.LayoutParams(0,dp(60),1f))
   }
-  val dockWrap=LinearLayout(this).apply{gravity=Gravity.CENTER;setPadding(0,0,0,dp(16));addView(dock,LinearLayout.LayoutParams(-1,dp(60))}
+  val dockWrap=LinearLayout(this).apply{gravity=Gravity.CENTER;setPadding(0,0,0,dp(16));addView(dock,LinearLayout.LayoutParams(-1,dp(60)))}
   root.addView(dockWrap)
   setContentView(root)
   when(tab){"홈"->home(); "목록"->listing();else->settings()}
