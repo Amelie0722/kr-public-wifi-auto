@@ -126,7 +126,7 @@ class PulseActionButtonView(context:Context):View(context) {
   val accent=when(state){ConnectionVisualState.SECURE_CONNECTED->0xff34d399.toInt();ConnectionVisualState.OPEN_WARNING->0xfff59e0b.toInt();ConnectionVisualState.SCANNING->0xff60a5fa.toInt();else->0xff64748b.toInt()}
   if(state==ConnectionVisualState.SCANNING){p.style=Paint.Style.STROKE;p.strokeWidth=2.5f*density;for(i in 0..2){val q=(phase+i/3f)%1f;p.alpha=((1f-q)*170).toInt();p.color=accent;c.drawCircle(cx,cy,r+q*38*density,p)}}
   if(state==ConnectionVisualState.SECURE_CONNECTED){p.style=Paint.Style.STROKE;p.strokeWidth=2*density;p.color=accent;p.alpha=((1f-burst)*180).toInt();c.drawCircle(cx,cy,r+burst*44*density,p)}
-  val breath=if(state==ConnectionVisualState.SECURE_CONNECTED)1f+.035f*((1f-kotlin.math.cos(phase*2*Math.PI))/2f).toFloat() else 1f
+  val breath=if(state==ConnectionVisualState.SECURE_CONNECTED)1f+.035f*((1f-kotlin.math.cos(phase*2*Math.PI).toFloat())/2f).toFloat() else 1f
   c.save();c.scale(breath,breath,cx,cy);p.style=Paint.Style.FILL;p.color=accent;p.alpha=if(state==ConnectionVisualState.IDLE)210 else 245;c.drawCircle(cx,cy,r,p)
   p.color=Color.WHITE;p.textAlign=Paint.Align.CENTER;p.textSize=14f*density;p.typeface=Typeface.create("sans-serif-medium",Typeface.BOLD)
   val label=when(state){ConnectionVisualState.IDLE->"대기";ConnectionVisualState.SCANNING->"탐색 중";ConnectionVisualState.SECURE_CONNECTED->"안심 연결";ConnectionVisualState.OPEN_WARNING->"보안 주의"}
