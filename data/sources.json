@@ -23,6 +23,18 @@
       "url": "https://developer.android.com/develop/connectivity/wifi/wifi-suggest",
       "kind": "html",
       "authority": "Android Developers"
+    },
+    {
+      "id": "public-wifi-secure",
+      "url": "https://app.wififree.kr/pu/si/N021.do",
+      "kind": "html",
+      "authority": "공공와이파이 공식 서비스 안내"
+    },
+    {
+      "id": "public-wifi-free",
+      "url": "https://app.wififree.kr/pu/si/N01.do",
+      "kind": "html",
+      "authority": "공공와이파이 공식 서비스 안내"
     }
   ]
 }

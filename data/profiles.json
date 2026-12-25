@@ -1,6 +1,6 @@
 {
-  "version": "2026.12.25.1",
-  "updatedAt": "2026-12-25T13:37:00+09:00",
+  "version": "2026.12.25.2",
+  "updatedAt": "2026-12-25T14:00:00+09:00",
   "profiles": [
     {
       "id": "seoul-secure",
@@ -130,13 +130,13 @@
       "authType": "WPA2_PSK",
       "tier": "2",
       "identity": null,
-      "password": null,
+      "password": "2127393302",
       "pwRule": "static",
       "domainSuffix": null,
-      "defaultEnabled": true,
+      "defaultEnabled": false,
       "sourceUrl": "https://www.7-eleven.co.kr/",
       "verificationStatus": "needs_field_verification",
-      "notes": "전국 공통 PSK 미확인. 비밀번호 null이며 엔진은 등록을 건너뜀."
+      "notes": "비밀번호 후보는 사용자 제공값. 현장 실작동 확인 필요(사용자 선택 시 자동제안)."
     },
     {
       "id": "seoul-open",
@@ -168,9 +168,9 @@
       "pwRule": "none",
       "domainSuffix": null,
       "defaultEnabled": false,
-      "sourceUrl": "https://www.data.go.kr/data/15013116/standard.do",
-      "verificationStatus": "needs_field_verification",
-      "notes": "전국 공통 SSID 여부 미확인."
+      "sourceUrl": "https://app.wififree.kr/pu/si/N01.do",
+      "verificationStatus": "official_verified",
+      "notes": "공식 공공와이파이 안내에서 Public WiFi Free SSID 및 캡티브 포털 이용 절차 확인. 기본 OFF."
     },
     {
       "id": "bus-free",
@@ -392,6 +392,23 @@
       "sourceUrl": "https://www.sejong.go.kr/",
       "verificationStatus": "needs_field_verification",
       "notes": "SSID 문자열은 공식 확인되지 않은 탐색 후보."
+    },
+    {
+      "id": "public-wifi-secure",
+      "ssid": "Public WiFi Secure",
+      "displayName": "공공와이파이 보안",
+      "category": "public",
+      "provider": "공공와이파이(정부·지자체 협력)",
+      "authType": "EAP_PEAP",
+      "tier": "3",
+      "identity": "wifi",
+      "password": "wifi",
+      "pwRule": "static",
+      "domainSuffix": null,
+      "defaultEnabled": false,
+      "sourceUrl": "https://app.wififree.kr/pu/si/N021.do",
+      "verificationStatus": "official_verified",
+      "notes": "공식 안내에서 SSID, PEAP, ID/PW=wifi 확인. RADIUS 도메인 미공개. 로컬 도메인 입력 후에만 실험 등록."
     }
   ],
   "deprecated": [
