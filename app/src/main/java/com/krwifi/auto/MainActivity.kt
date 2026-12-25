@@ -36,7 +36,7 @@ class MainActivity:Activity(){
   val chips=LinearLayout(this);listOf("전체","공공","교통","지자체","카페·매장","개방형").forEach{x->chips.addView(btn(x){filter=x;render()})};body.addView(chips)
   cards=LinearLayout(this).apply{orientation=1};body.addView(cards)
   val logCard=card().apply{setBackgroundColor(0xff0f172a.toInt());addView(label("실시간 판독 로그",13f,Color.WHITE));console=label("",11f,Color.WHITE);addView(console);addView(btn("로그 복사"){val cm=getSystemService(CLIPBOARD_SERVICE) as ClipboardManager;cm.setPrimaryClip(ClipData.newPlainText("Wi-Fi log",logText.toString()))})};body.addView(logCard)
-  body.addView(card().apply{addView(label("비루팅 우회 통합 검증",16f));addView(btn("원클릭 일괄 실행"){runBatch()});addView(btn("1A 도메인 채집"){collectDomain()});addView(btn("1B 도메인 Tier 1 등록"){registerDomain()});addView(btn("2A 접근성 Dry-Run"){armAccessibility("dry")});addView(btn("2B 접근성 실전"){armAccessibility("live")});addView(btn("3 Shizuku 권한/재실행"){if(shizuku.permitted())runBatch() else shizuku.request()});addView(btn("3 백업 명령 복사"){copyBackup()});addView(btn("접근성 설정 열기"){startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))});addView(btn("전체 정리 + 로그 복사"){cleanupAll()})})
+  body.addView(card().apply{addView(label("비루팅 우회 통합 검증",16f));addView(btn("원클릭 일괄 실행"){runBatch()});addView(btn("1A 도메인 채집"){collectDomain()});addView(btn("1B 도메인 Tier 1 등록"){registerDomain()});addView(btn("2A 접근성 Dry-Run"){AccessibilityProbe.arm("dry","KTX_WiFi","wifi","",::log);startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))});addView(btn("2B 실전: KTX_WiFi"){armAccessibility("KTX_WiFi")});addView(btn("2B 실전: PublicWiFi Secure"){armAccessibility("PublicWiFi Secure")});addView(btn("3 Shizuku 권한/재실행"){if(shizuku.permitted())runBatch() else shizuku.request()});addView(btn("3 백업 명령 복사"){copyBackup()});addView(btn("접근성 설정 열기"){startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))});addView(btn("전체 정리 + 로그 복사"){cleanupAll()})})
   scroll.addView(body);root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
   root.addView(LinearLayout(this).apply{orientation=1;addView(btn("선택 항목 자동연결 동기화 (0개)"){requestSync()}.apply{tag="sync"});addView(btn("전체 제안 해제"){clearSuggestions()})})
   setContentView(root)
@@ -82,9 +82,38 @@ class MainActivity:Activity(){
  override fun onRequestPermissionsResult(r:Int,p:Array<out String>,g:IntArray){super.onRequestPermissionsResult(r,p,g);if(r==77&&g.firstOrNull()==PackageManager.PERMISSION_GRANTED)requestSync()}
  private fun collectDomain(){(getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Wi-Fi","ID: wifi\\nPW: wifi"));startActivity(Intent(Settings.ACTION_WIFI_SETTINGS));Toast.makeText(this,"TOFU 팝업에서 도메인을 확인하세요.",Toast.LENGTH_LONG).show()}
  private fun registerDomain(){val e=EditText(this).apply{hint="현장 TOFU 팝업에서 본 도메인 입력"};AlertDialog.Builder(this).setTitle("서버 도메인").setView(e).setPositiveButton("등록"){_,_->domainProbe.add(e.text.toString())}.setNegativeButton("취소",null).show()}
- private fun armAccessibility(mode:String){val target="KTX_WiFi";val pw=profiles.firstOrNull{it.ssid==target}?.effectivePassword().orEmpty();AccessibilityProbe.arm(mode,target,"wifi",pw,::log);startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))}
+ private fun armAccessibility(target:String){
+  val p=profiles.firstOrNull{it.ssid.equals(target,true)}
+  val id=if(target=="PublicWiFi Secure")p?.identity?: "wifi" else "wifi"
+  val pw=p?.effectivePassword()?:if(target=="PublicWiFi Secure")"wifi" else ""
+  if(pw.isBlank()){log("2B 무장 거부: "+target+" effectivePassword 미확인");return}
+  AccessibilityProbe.arm("live",target,id,pw,::log)
+  startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+ }
  private fun copyBackup(){val v="cmd wifi help; cmd wifi status; cmd wifi list-networks; cmd wifi list-suggestions; dumpsys wifi";(getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("cmd wifi",v))}
- private fun runBatch(){log("ENV model="+Build.MODEL+" release="+Build.VERSION.RELEASE+" sdk="+Build.VERSION.SDK_INT+" shizuku="+shizuku.status());if(!shizuku.alive()||!shizuku.permitted()){log("Shizuku 연결/권한 필요");shizuku.request();return};if(shizuku.connect()){Thread{Thread.sleep(1000);val h=shizuku.exec("cmd","wifi","help");log("3A keywords: "+listOf("add-network","add-suggestion","connect-network","eap","peap","tofu").joinToString{it+"="+h.contains(it,true)});log("3B status: "+shizuku.exec("cmd","wifi","status"));val n=shizuku.exec("cmd","wifi","list-networks");log("3B networks: "+LogRedactor.clean(n));log("3B suggestions: "+shizuku.exec("cmd","wifi","list-suggestions"));log(if(n.contains("KTX_WiFi",true))"3C SKIP: 기존 저장본 존재" else "3C SKIP: help 문법 미확인");log(if(n.contains("PublicWiFi Secure",true))"3D SKIP: 기존 저장본 존재" else "3D reflection: "+shizuku.tofu());shizuku.exec("dumpsys","wifi").lineSequence().filter{(it.contains("PublicWiFi Secure",true)||it.contains("Seoul_Secure",true))&&listOf("Domain","AltSubjectMatch","EapMethod","Phase2").any{k->it.contains(k,true)}}.take(30).forEach{log("1C "+it)}}.start()}}
+ private fun runBatch(){
+  log("ENV model="+Build.MODEL+" release="+Build.VERSION.RELEASE+" sdk="+Build.VERSION.SDK_INT+" shizuku="+shizuku.status())
+  if(!shizuku.alive()||!shizuku.permitted()){log("Shizuku 연결/권한 필요");shizuku.request();return}
+  if(shizuku.connect())Thread{
+   Thread.sleep(1000)
+   val help=shizuku.exec("cmd","wifi","help")
+   log("3A cmd wifi help: "+LogRedactor.clean(help))
+   log("3B status: "+shizuku.exec("cmd","wifi","status"))
+   val networks=shizuku.exec("cmd","wifi","list-networks")
+   log("3B networks: "+LogRedactor.clean(networks))
+   log("3B suggestions: "+shizuku.exec("cmd","wifi","list-suggestions"))
+   if(shizuku.containsSsid(networks,"KTX_WiFi"))log("3C SKIP: 기존 KTX_WiFi 저장본 존재(추가/삭제 모두 SKIP)")
+   else{
+    val ktx=profiles.firstOrNull{it.ssid.equals("KTX_WiFi",true)}
+    val pw=ktx?.effectivePassword()
+    if(pw.isNullOrBlank())log("3C SKIP: KTX_WiFi Profile/effectivePassword 미확인")
+    else log(shizuku.addKtxNetwork(help,pw))
+   }
+   if(shizuku.containsSsid(networks,"PublicWiFi Secure"))log("3D SKIP: 기존 PublicWiFi Secure 저장본 존재(추가/삭제 모두 SKIP)")
+   else log("3D reflection: "+shizuku.tofu())
+   shizuku.exec("dumpsys","wifi").lineSequence().filter{(it.contains("PublicWiFi Secure",true)||it.contains("Seoul_Secure",true))&&listOf("Domain","AltSubjectMatch","EapMethod","Phase2").any{k->it.contains(k,true)}}.take(30).forEach{log("1C "+LogRedactor.clean(it))}
+  }.start()
+ }
  private fun cleanupAll(){AccessibilityProbe.disarm("cleanup");domainProbe.cleanup();shizuku.cleanup();val receipt=LogRedactor.clean(logText.toString());(getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Bypass receipt",receipt));Toast.makeText(this,"마스킹 로그 복사 완료",Toast.LENGTH_LONG).show()}
  private fun clearSuggestions(){try{val wm=getSystemService(WIFI_SERVICE) as android.net.wifi.WifiManager;val result=wm.removeNetworkSuggestions(emptyList());log("remove app suggestions status=$result")}catch(e:Throwable){log("remove failed: ${e.message}")}}
 }

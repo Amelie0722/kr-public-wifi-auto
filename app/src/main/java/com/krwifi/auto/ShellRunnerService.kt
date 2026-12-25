@@ -5,28 +5,29 @@ import android.os.IBinder
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 class ShellRunnerService:IShellRunner.Stub() {
- override fun exec(argv:Array<out String>, timeoutMs:Long):String {
-  if(argv.isEmpty() || argv[0] !in setOf("cmd","dumpsys")) return "DENIED"
-  val p=try{ProcessBuilder(argv.toList()).start()}catch(e:Throwable){return "EXEC ERROR: ${e.javaClass.name}: ${e.message}"}
-  val out=ByteArrayOutputStream(); val err=ByteArrayOutputStream()
+ override fun exec(argv:Array<out String>,timeoutMs:Long):String {
+  if(argv.isEmpty()||argv[0] !in setOf("cmd","dumpsys"))return "DENIED"
+  val p=try{ProcessBuilder(argv.toList()).start()}catch(e:Throwable){return "EXEC ERROR: "+e.javaClass.name+": "+e.message}
+  val out=ByteArrayOutputStream();val err=ByteArrayOutputStream()
   val a=Thread{p.inputStream.use{it.copyTo(out)}}.apply{start()}
   val b=Thread{p.errorStream.use{it.copyTo(err)}}.apply{start()}
   val done=try{p.waitFor(timeoutMs.coerceIn(250,8000),TimeUnit.MILLISECONDS)}catch(_:InterruptedException){false}
   if(!done){p.destroyForcibly();return "TIMEOUT after 8000ms"}
   a.join(500);b.join(500)
-  return "EXIT=${p.exitValue()}\\nSTDOUT:\\n${out.toString("UTF-8")}\\nSTDERR:\\n${err.toString("UTF-8")}"
+  return "EXIT="+p.exitValue()+"\nSTDOUT:\n"+out.toString("UTF-8")+"\nSTDERR:\n"+err.toString("UTF-8")
  }
- override fun probeTofu():String = try {
+ override fun probeTofu():String=try {
   val binder=Class.forName("android.os.ServiceManager").getDeclaredMethod("getService",String::class.java).invoke(null,"wifi") as IBinder
   val wrapper=Class.forName("rikka.shizuku.ShizukuBinderWrapper").getConstructor(IBinder::class.java).newInstance(binder) as IBinder
   val stub=Class.forName("android.net.wifi.IWifiManager\$Stub")
   val wifi=stub.getMethod("asInterface",IBinder::class.java).invoke(null,wrapper)
   val config=WifiConfiguration().apply {
-   SSID="\"PublicWiFi Secure\""; allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA_EAP); allowedKeyManagement.set(WifiConfiguration.KeyMgmt.IEEE8021X)
-   enterpriseConfig=WifiEnterpriseConfig().apply { eapMethod=WifiEnterpriseConfig.Eap.PEAP; phase2Method=WifiEnterpriseConfig.Phase2.MSCHAPV2; identity="wifi"; password="wifi"; enableTrustOnFirstUse(true) }
+   SSID="\"PublicWiFi Secure\"";allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA_EAP);allowedKeyManagement.set(WifiConfiguration.KeyMgmt.IEEE8021X)
+   enterpriseConfig=WifiEnterpriseConfig().apply{eapMethod=WifiEnterpriseConfig.Eap.PEAP;phase2Method=WifiEnterpriseConfig.Phase2.MSCHAPV2;identity="wifi";password="wifi";enableTrustOnFirstUse(true)}
   }
-  val m=wifi.javaClass.methods.firstOrNull{it.name=="addOrUpdateNetwork" && it.parameterTypes.firstOrNull()==WifiConfiguration::class.java} ?: throw NoSuchMethodException("addOrUpdateNetwork")
-  val args=m.parameterTypes.mapIndexed{i,t->when { i==0->config; t==String::class.java->"com.krwifi.auto"; t==Int::class.javaPrimitiveType->0; else->null }}.toTypedArray()
-  "TOFU REFLECTION RESULT: ${m.invoke(wifi,*args)}"
- } catch(e:Throwable) { val x=(e as? java.lang.reflect.InvocationTargetException)?.targetException?:e; "TOFU REFLECTION ERROR: ${x.javaClass.name}: ${x.message}" }
+  val m=wifi.javaClass.methods.firstOrNull{it.name=="addOrUpdateNetwork"&&it.parameterTypes.firstOrNull()==WifiConfiguration::class.java}?:throw NoSuchMethodException("addOrUpdateNetwork")
+  val args=m.parameterTypes.mapIndexed{i,t->when{i==0->config;t==String::class.java->"com.krwifi.auto";t==Int::class.javaPrimitiveType->0;else->null}}.toTypedArray()
+  val result=m.invoke(wifi,*args) as? Int?:throw IllegalStateException("addOrUpdateNetwork returned non-Int")
+  "TOFU REFLECTION RESULT: "+result
+ }catch(e:Throwable){val x=(e as? java.lang.reflect.InvocationTargetException)?.targetException?:e;"TOFU REFLECTION ERROR: "+x.javaClass.name+": "+x.message}
 }
