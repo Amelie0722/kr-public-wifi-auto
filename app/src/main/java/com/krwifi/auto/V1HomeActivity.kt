@@ -12,6 +12,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
 import android.text.TextUtils
@@ -33,11 +35,11 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 
 /**
- * KRWiFi v2 Phase 2 Home Activity (Layout 2: Upper Showcase + Lower Thumb Zone, Method X).
- * - Band 1 (0..12%): Clean top bar (venue pill + settings gear).
- * - Band 2 (12..50%): Wide-open architectural photo showcase with 0% UI obstruction.
- * - Band 3 (52..85%): One-handed thumb-zone core column dynamically anchored >= 18dp above bottom sheet.
- * - Band 4..5 (86..100%): WRAP_CONTENT collapsed bottom sheet with zero text clipping.
+ * KRWiFi v2 Phase 2 Home Activity (Layout 2 + Background Auto-Arm + Live OS Ledger + Self-Test).
+ * - Preserves Layout 2 (Upper Showcase + Lower Thumb Zone) with zero regressions.
+ * - Automatically arms selected profiles into Android OS WifiNetworkSuggestion even while on home Wi-Fi.
+ * - Displays real-time OS suggestion ledger count (WifiManager.getNetworkSuggestions) in bottom sheet & Settings.
+ * - Provides 1-tap code self-diagnosis and 1-minute temporary hotspot live test inside Settings.
  */
 class V1HomeActivity : Activity() {
 
@@ -46,6 +48,8 @@ class V1HomeActivity : Activity() {
     private val uiPrefs by lazy { getSharedPreferences("ui", 0) }
 
     private lateinit var controller: WifiConnectionController
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var debouncedAutoArmTask: Runnable? = null
 
     private var profiles: List<Profile> = emptyList()
     private val selectedIds = linkedSetOf<String>()
@@ -56,6 +60,7 @@ class V1HomeActivity : Activity() {
     private var sheetExpanded: Boolean = false
     private var lastSnapshot: WifiConnectionController.LiveWifiSnapshot? = null
     private var pendingConnectAfterPermission = false
+    private var pendingAutoArmAfterPermission = false
     private var timeMode: String = "auto" // "auto" | "day" | "night"
 
     // Persistent View References (created once in onCreate, never rebuilt via setContentView)
@@ -120,11 +125,13 @@ class V1HomeActivity : Activity() {
     }
 
     override fun onStop() {
+        debouncedAutoArmTask?.let { uiHandler.removeCallbacks(it) }
         controller.stopObserving()
         super.onStop()
     }
 
     override fun onDestroy() {
+        debouncedAutoArmTask?.let { uiHandler.removeCallbacks(it) }
         backdropView.release()
         controller.shutdown()
         super.onDestroy()
@@ -395,14 +402,17 @@ class V1HomeActivity : Activity() {
             textSize = 12f
             setTextColor(OptionATokens.TEXT_MUTED)
             setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
         }
         headerTextCol.addView(sheetTitle)
         headerTextCol.addView(sheetMeta, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(3) })
 
-        sheetHeader.addView(headerTextCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        sheetHeader.addView(headerTextCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(10)
+        })
 
         sheetChevron = TextView(this).apply {
             text = "열기 ▲"
@@ -460,12 +470,12 @@ class V1HomeActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         }
         val recSub = TextView(this).apply {
-            text = "공식 확인된 기본 공공 Wi-Fi를 한 번에 선택할 수 있습니다."
+            text = "선택 즉시 Android OS에 등록되어 근처만 가도 자동 연결됩니다."
             textSize = 12f
             setTextColor(OptionATokens.TEXT_SECONDARY)
         }
         val recBtn = TextView(this).apply {
-            text = "기본 공공 Wi-Fi 3종 원탭 선택"
+            text = "기본 공공 Wi-Fi 3종 선택 + 즉시 자동연결 무장"
             textSize = 12f
             setTextColor(OptionATokens.TEXT_PRIMARY)
             setTypeface(null, Typeface.BOLD)
@@ -577,6 +587,44 @@ class V1HomeActivity : Activity() {
         }
     }
 
+    private fun scheduleBackgroundAutoArm(showToast: Boolean, requestPermissionIfMissing: Boolean) {
+        debouncedAutoArmTask?.let { uiHandler.removeCallbacks(it) }
+        val task = Runnable {
+            runBackgroundAutoArm(showToast = showToast, requestPermissionIfMissing = requestPermissionIfMissing)
+        }
+        debouncedAutoArmTask = task
+        uiHandler.postDelayed(task, if (showToast) 80L else 350L)
+    }
+
+    private fun runBackgroundAutoArm(showToast: Boolean, requestPermissionIfMissing: Boolean) {
+        if (profiles.isEmpty()) return
+        if (Build.VERSION.SDK_INT >= 33 && !controller.hasNearbyPermission()) {
+            if (requestPermissionIfMissing) {
+                pendingAutoArmAfterPermission = true
+                requestPermissions(arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES), REQ_NEARBY_WIFI)
+            }
+            return
+        }
+
+        controller.syncBackgroundAutoArm(profiles, selectedIds.toSet(), localDomainsMap()) { res ->
+            updateSheetSummary()
+            if (showToast) {
+                when {
+                    res.errorMessage != null -> toast("OS 자동연결 등록 오류: ${res.errorMessage}")
+                    res.requestedSelectedCount == 0 -> toast("OS 자동연결 대기를 모두 해제했습니다.")
+                    res.osLedger.count > 0 -> {
+                        val skipNote = if (res.skippedEapDomainCount > 0) " (도메인 미입력 EAP ${res.skippedEapDomainCount}개 제외)" else ""
+                        toast("OS 자동연결 ${res.osLedger.count}개 장전 완료$skipNote · 근처 가면 자동 연결")
+                    }
+                    res.skippedEapDomainCount > 0 ->
+                        toast("선택한 EAP 보안망은 도메인 입력 후 자동연결됩니다.")
+                    else ->
+                        toast("OS 장부 등록 0개 · 설정에서 '코드 자가진단'을 확인하세요.")
+                }
+            }
+        }
+    }
+
     private fun onCoreButtonTapped() {
         val snap = lastSnapshot ?: controller.currentSnapshot()
         if (snap.isConnected) {
@@ -618,7 +666,7 @@ class V1HomeActivity : Activity() {
                     val extra = if (result.skippedEapDomainCount > 0) {
                         " (도메인 미입력 EAP ${result.skippedEapDomainCount}건 제외)"
                     } else ""
-                    toast("자동연결 제안 ${result.count}개 활성화$extra")
+                    toast("OS 자동연결 ${result.osLedgerCount}개 활성화$extra")
                 }
                 is WifiConnectionController.ConnectResult.NoSelection -> {
                     toast("먼저 하단에서 연결할 Wi-Fi를 선택하세요.")
@@ -655,11 +703,16 @@ class V1HomeActivity : Activity() {
 
         when (snap.visualState) {
             ConnectionVisualState.IDLE -> {
-                stateTitleView.text = if (snap.wifiEnabled) "공공 Wi-Fi 대기 중" else "Wi-Fi 꺼짐"
+                stateTitleView.text = when {
+                    !snap.wifiEnabled -> "Wi-Fi 꺼짐"
+                    snap.osSuggestionCount > 0 -> "자동연결 대기 중 (${snap.osSuggestionCount}개)"
+                    else -> "공공 Wi-Fi 대기 중"
+                }
                 stateSubView.text = snap.statusHint ?: when {
-                    !snap.wifiEnabled -> "Wi-Fi를 켜면 원탭 자동연결이 동작합니다"
+                    !snap.wifiEnabled -> "Wi-Fi를 켜면 근처 전파 감지 시 자동 연결됩니다"
+                    snap.osSuggestionCount > 0 -> "앱을 닫아도 등록된 공공 Wi-Fi 근처 가면 자동 연결"
                     selectedIds.isEmpty() -> "하단 목록에서 공공 Wi-Fi를 선택해 주세요"
-                    else -> "선택된 ${selectedIds.size}개 프로필 · 버튼 1탭 연결"
+                    else -> "선택된 ${selectedIds.size}개 프로필 · 버튼 1탭 무장"
                 }
             }
             ConnectionVisualState.SCANNING -> {
@@ -670,14 +723,14 @@ class V1HomeActivity : Activity() {
                 val ssidLabel = snap.displaySsid ?: "보안 Wi-Fi 연결됨"
                 val sec = WifiConnectionController.securityLabel(snap.securityType)
                 val sig = WifiConnectionController.signalLabel(snap.rssiDbm)
-                stateTitleView.text = "안심 보안 연결"
+                stateTitleView.text = if (snap.isManagedSuggestionActive) "안심 자동연결 완료" else "안심 보안 연결"
                 stateSubView.text = snap.statusHint
                     ?: listOfNotNull(ssidLabel, sec, sig.takeIf { it.isNotBlank() }).joinToString(" · ")
             }
             ConnectionVisualState.OPEN_WARNING -> {
                 val ssidLabel = snap.displaySsid ?: "개방형 Wi-Fi 연결됨"
                 val sig = WifiConnectionController.signalLabel(snap.rssiDbm)
-                stateTitleView.text = "개방형 Wi-Fi 주의"
+                stateTitleView.text = if (snap.isManagedSuggestionActive) "개방형 자동연결 (주의)" else "개방형 Wi-Fi 주의"
                 stateSubView.text = snap.statusHint
                     ?: listOfNotNull(ssidLabel, "비암호화 망 · 민감 정보 주의", sig.takeIf { it.isNotBlank() }).joinToString(" · ")
             }
@@ -690,6 +743,23 @@ class V1HomeActivity : Activity() {
                 helperChip.isClickable = true
                 helperChip.text = "인터넷 패널에서 Wi-Fi 켜기"
                 helperChip.setOnClickListener { openInternetDisconnectPanel() }
+            }
+            Build.VERSION.SDK_INT >= 33 && !controller.hasNearbyPermission() -> {
+                helperChip.visibility = View.VISIBLE
+                helperChip.isClickable = true
+                helperChip.text = "근처 Wi-Fi 권한 허용해 자동연결 켜기"
+                helperChip.setOnClickListener {
+                    pendingAutoArmAfterPermission = true
+                    requestPermissions(arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES), REQ_NEARBY_WIFI)
+                }
+            }
+            selectedIds.isNotEmpty() && snap.osSuggestionCount == 0 -> {
+                helperChip.visibility = View.VISIBLE
+                helperChip.isClickable = true
+                helperChip.text = "OS 자동연결 장부 즉시 등록 (${selectedIds.size}개)"
+                helperChip.setOnClickListener {
+                    runBackgroundAutoArm(showToast = true, requestPermissionIfMissing = true)
+                }
             }
             snap.ssidMasked && !controller.hasLocationPermission() -> {
                 helperChip.visibility = View.VISIBLE
@@ -710,11 +780,13 @@ class V1HomeActivity : Activity() {
     }
 
     private fun updateSheetSummary() {
+        val osCount = lastSnapshot?.osSuggestionCount ?: controller.readOsSuggestionLedger().count
         val nearbyMatched = profiles.count { p ->
             val norm = SkinMatchResolver.normalizeSsid(p.ssid)
             norm != null && nearbySignals.containsKey(norm)
         }
-        val parts = mutableListOf("선택 ${selectedIds.size}개", "전체 ${profiles.size}개")
+        val osStatus = if (osCount > 0) "OS 자동대기 ${osCount}개" else "OS 미등록"
+        val parts = mutableListOf(osStatus, "선택 ${selectedIds.size}개", "전체 ${profiles.size}개")
         if (nearbyMatched > 0) parts.add(0, "주변 감지 ${nearbyMatched}개")
         sheetMeta.text = parts.joinToString(" · ")
         recommendBanner.visibility = if (selectedIds.isEmpty() && profiles.isNotEmpty()) View.VISIBLE else View.GONE
@@ -755,6 +827,9 @@ class V1HomeActivity : Activity() {
         val density = resources.displayMetrics.density
         profileListContainer.removeAllViews()
         val domains = localDomainsMap()
+        val osSsids = (lastSnapshot?.osSuggestedSsids ?: controller.readOsSuggestionLedger().ssids)
+            .map { it.lowercase() }
+            .toSet()
 
         val filtered = profiles.filter { p ->
             when (activeFilter) {
@@ -791,6 +866,7 @@ class V1HomeActivity : Activity() {
             val rssi = normSsid?.let { nearbySignals[it] }
             val localDomain = domains[p.id] ?: p.domainSuffix
             val needsDomain = p.authType == "EAP_PEAP" && p.tier == 3 && localDomain.isNullOrBlank()
+            val armedInOs = normSsid != null && osSsids.contains(normSsid)
 
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -837,7 +913,7 @@ class V1HomeActivity : Activity() {
                     if (checked) selectedIds.add(p.id) else selectedIds.remove(p.id)
                     persistSelection()
                     updateSheetSummary()
-                    lastSnapshot?.let { applyLiveSnapshot(it) }
+                    scheduleBackgroundAutoArm(showToast = false, requestPermissionIfMissing = checked)
                     renderProfileCards()
                 }
             }
@@ -857,9 +933,19 @@ class V1HomeActivity : Activity() {
             }
             badgeRow.addView(makeMiniBadge(badgeText, badgeColor))
 
+            if (armedInOs) {
+                badgeRow.addView(
+                    makeMiniBadge("OS 장전됨", OptionATokens.ACCENT_SECURE),
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dp(6) }
+                )
+            }
+
             if (rssi != null) {
                 badgeRow.addView(
-                    makeMiniBadge("주변 감지 ${rssi}dBm", OptionATokens.ACCENT_SCANNING),
+                    makeMiniBadge("주변 ${rssi}dBm", OptionATokens.ACCENT_SCANNING),
                     LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
@@ -949,7 +1035,7 @@ class V1HomeActivity : Activity() {
         }
 
         val header = TextView(this).apply {
-            text = "설정 · 공간 배경 프리뷰"
+            text = "설정 · 자동연결 점검"
             textSize = 17f
             setTextColor(OptionATokens.TEXT_PRIMARY)
             setTypeface(null, Typeface.BOLD)
@@ -967,7 +1053,94 @@ class V1HomeActivity : Activity() {
 
         var dialogRef: AlertDialog? = null
 
-        // Day / Night / Auto Segmented Control
+        // Section 1: Live OS Auto-Connect Ledger & 1-Minute Self-Test Card
+        val ledgerNow = controller.readOsSuggestionLedger()
+        val activeTestSsid = controller.activeTempTestSsid()
+        val diagCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(15), dp(14), dp(15), dp(14))
+            background = OptionATokens.glassCardDrawable(
+                density,
+                fillColor = 0xD9111E33.toInt(),
+                strokeColor = if (ledgerNow.count > 0) 0x6610B981 else 0x66F59E0B,
+                radiusDp = 16f
+            )
+        }
+        val diagTitle = TextView(this).apply {
+            text = if (ledgerNow.count > 0) {
+                "● OS 자동연결 장부: ${ledgerNow.count}개 대기 중"
+            } else {
+                "○ OS 자동연결 장부: 0개 (미등록)"
+            }
+            textSize = 13f
+            setTextColor(if (ledgerNow.count > 0) 0xFF6EE7B7.toInt() else 0xFFFCD34D.toInt())
+            setTypeface(null, Typeface.BOLD)
+        }
+        val diagDesc = TextView(this).apply {
+            val ssidPreview = if (ledgerNow.ssids.isEmpty()) {
+                "등록된 SSID 없음 · 하단에서 선택하거나 아래 자가진단을 실행하세요."
+            } else {
+                "대기 SSID: ${ledgerNow.ssids.joinToString(", ")}"
+            }
+            text = if (activeTestSsid != null) "$ssidPreview\n(임시 테스트망 활성: $activeTestSsid)" else ssidPreview
+            textSize = 12f
+            setTextColor(OptionATokens.TEXT_SECONDARY)
+        }
+        diagCard.addView(diagTitle)
+        diagCard.addView(diagDesc, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(5); bottomMargin = dp(10) })
+
+        val diagBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnCodeDiag = TextView(this).apply {
+            text = "코드 자가진단"
+            textSize = 12f
+            setTextColor(OptionATokens.TEXT_PRIMARY)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = OptionATokens.glassCardDrawable(
+                density,
+                fillColor = OptionATokens.ACCENT_IDLE,
+                strokeColor = 0x44FFFFFF,
+                radiusDp = 12f
+            )
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                dialogRef?.dismiss()
+                runAndShowCodeSelfDiagnosis()
+            }
+        }
+        val btnHotspotTest = TextView(this).apply {
+            text = "1분 핫스팟 테스트"
+            textSize = 12f
+            setTextColor(OptionATokens.TEXT_PRIMARY)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            background = OptionATokens.glassCardDrawable(
+                density,
+                fillColor = 0xFF0F766E.toInt(),
+                strokeColor = 0x44FFFFFF,
+                radiusDp = 12f
+            )
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                dialogRef?.dismiss()
+                openTempHotspotTestDialog()
+            }
+        }
+        diagBtnRow.addView(btnCodeDiag, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(8)
+        })
+        diagBtnRow.addView(btnHotspotTest, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        diagCard.addView(diagBtnRow)
+
+        body.addView(diagCard, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(16) })
+
+        // Section 2: Day / Night / Auto Segmented Control
         val timeLabel = TextView(this).apply {
             text = "시간대 분위기 (주간 · 야간 실사 전환)"
             textSize = 13f
@@ -1020,7 +1193,7 @@ class V1HomeActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(16) })
 
-        // 2-Column Venue Skin Grid (isolated in Settings, never blocks real Wi-Fi actions)
+        // Section 3: 2-Column Venue Skin Grid (isolated in Settings, never blocks real Wi-Fi actions)
         val gridLabel = TextView(this).apply {
             text = "장소 배경 선택 (실사 배경 적용: ● 표시)"
             textSize = 13f
@@ -1076,7 +1249,7 @@ class V1HomeActivity : Activity() {
             i += 2
         }
 
-        // Utility Actions (isolated from Home)
+        // Section 4: Utility Actions (isolated from Home)
         body.addView(makeSettingsAction("장소 자동 감지로 복귀") {
             SkinMatchResolver.clearManualChipOverride()
             uiPrefs.edit().remove("manual_venue_id").apply()
@@ -1118,6 +1291,104 @@ class V1HomeActivity : Activity() {
             .create()
         dialogRef = dlg
         dlg.show()
+    }
+
+    private fun runAndShowCodeSelfDiagnosis() {
+        toast("OS 자동연결 장부를 실시간 점검 중입니다...")
+        controller.runQuickSelfDiagnosis(profiles, selectedIds.toSet(), localDomainsMap()) { report ->
+            val tv = TextView(this).apply {
+                text = report.formattedText
+                textSize = 12f
+                setTextColor(OptionATokens.TEXT_PRIMARY)
+                setPadding(dp(18), dp(14), dp(18), dp(14))
+                setBackgroundColor(0xFF0B1018.toInt())
+                setTextIsSelectable(true)
+            }
+            val scroll = ScrollView(this).apply { addView(tv) }
+            AlertDialog.Builder(this)
+                .setTitle("자동연결 OS 코드 자가진단")
+                .setView(scroll)
+                .setPositiveButton("진단 결과 복사") { _, _ ->
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("KRWiFi Diagnosis", report.formattedText))
+                    toast("자가진단 리포트를 복사했습니다.")
+                }
+                .setNeutralButton("Wi-Fi 설정 열기") { _, _ ->
+                    runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                }
+                .setNegativeButton("닫기", null)
+                .show()
+        }
+    }
+
+    private fun openTempHotspotTestDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+        }
+        val guide = TextView(this).apply {
+            text = "보조폰 핫스팟이나 게스트 Wi-Fi 이름·비번을 임시 등록하면, S24+에서 직접 비번을 치지 않아도 전파가 잡힐 때 OS가 자동 연결하는지 1분 만에 확인할 수 있습니다.\n(주의: S24+ Wi-Fi 설정에 이미 저장된 집 공유기는 잠시 연결 해제해야 테스트망으로 붙습니다)"
+            textSize = 12f
+        }
+        val ssidInput = EditText(this).apply {
+            setSingleLine(true)
+            hint = "테스트 SSID (예: Seven_wifi)"
+            setText(controller.activeTempTestSsid() ?: "Seven_wifi")
+        }
+        val pwInput = EditText(this).apply {
+            setSingleLine(true)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            hint = "WPA2 비밀번호 8자 이상 (개방형이면 비워두기)"
+            setText(if (controller.activeTempTestSsid() == null) "2127393302" else "")
+        }
+        box.addView(guide)
+        box.addView(ssidInput, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10) })
+        box.addView(pwInput, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
+
+        AlertDialog.Builder(this)
+            .setTitle("1분 실전 자동연결 테스트")
+            .setView(box)
+            .setPositiveButton("OS 임시 등록 + 확인") { _, _ ->
+                if (Build.VERSION.SDK_INT >= 33 && !controller.hasNearbyPermission()) {
+                    toast("먼저 근처 Wi-Fi 기기 권한을 허용해 주세요.")
+                    requestPermissions(arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES), REQ_NEARBY_WIFI)
+                    return@setPositiveButton
+                }
+                controller.registerTempTestSuggestion(
+                    rawSsid = ssidInput.text.toString(),
+                    passphrase = pwInput.text.toString()
+                ) { res ->
+                    val msg = buildString {
+                        appendLine("대상 SSID: ${res.ssid}")
+                        appendLine("OS 응답: ${res.statusLabel}")
+                        appendLine("OS 장부 실측 확인: ${if (res.verifiedInOsLedger) "확인됨 (PASS)" else "미확인"}")
+                        appendLine("현재 OS 대기 총 개수: ${res.osLedger.count}개")
+                        appendLine()
+                        if (res.verifiedInOsLedger) {
+                            append("이제 앱을 닫고 기존 Wi-Fi를 끊은 뒤 '${res.ssid}' 핫스팟을 켜세요. 5~15초 내 '공공 Wi-Fi 자동연결 앱을 통해 연결됨'으로 자동 접속됩니다.")
+                        } else if (res.errorMessage != null) {
+                            append("사유: ${res.errorMessage}")
+                        }
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle(if (res.verifiedInOsLedger) "임시 테스트망 OS 장전 완료" else "임시 테스트망 등록 실패")
+                        .setMessage(msg)
+                        .setPositiveButton("확인", null)
+                        .setNeutralButton("인터넷 패널 열기") { _, _ -> openInternetDisconnectPanel() }
+                        .show()
+                }
+            }
+            .setNeutralButton("테스트망 정리") { _, _ ->
+                controller.removeTempTestSuggestion(profiles, selectedIds.toSet(), localDomainsMap()) { ledger ->
+                    toast("임시 테스트망을 정리했습니다 (현재 OS 대기 ${ledger.count}개).")
+                }
+            }
+            .setNegativeButton("취소", null)
+            .show()
     }
 
     private fun makeSettingsAction(title: String, onClick: () -> Unit): TextView {
@@ -1167,7 +1438,7 @@ class V1HomeActivity : Activity() {
                     persistSelection()
                     renderProfileCards()
                     updateSheetSummary()
-                    toast("${profile.ssid} 로컬 도메인 저장 완료")
+                    runBackgroundAutoArm(showToast = true, requestPermissionIfMissing = true)
                 } else {
                     toast("유효한 도메인 형식이 아닙니다.")
                 }
@@ -1192,7 +1463,7 @@ class V1HomeActivity : Activity() {
         updateSheetSummary()
         renderProfileCards()
         lastSnapshot?.let { applyLiveSnapshot(it) }
-        toast("기본 공공 Wi-Fi를 선택했습니다. 버튼으로 바로 연결하세요.")
+        runBackgroundAutoArm(showToast = true, requestPermissionIfMissing = true)
     }
 
     private fun openInternetDisconnectPanel() {
@@ -1223,6 +1494,13 @@ class V1HomeActivity : Activity() {
                     updateSheetSummary()
                     if (sheetExpanded) renderProfileCards()
                     lastSnapshot?.let { applyLiveSnapshot(it) }
+                    // Auto-arm into OS if user has selected profiles and NEARBY_WIFI_DEVICES is already granted
+                    if (selectedIds.isNotEmpty() && controller.hasNearbyPermission()) {
+                        val ledger = controller.readOsSuggestionLedger()
+                        if (ledger.count == 0) {
+                            runBackgroundAutoArm(showToast = false, requestPermissionIfMissing = false)
+                        }
+                    }
                 }
             } catch (e: Throwable) {
                 runOnUiThread {
@@ -1264,9 +1542,15 @@ class V1HomeActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
-        if (requestCode == REQ_NEARBY_WIFI && granted && pendingConnectAfterPermission) {
-            pendingConnectAfterPermission = false
-            triggerConnect()
+        if (requestCode == REQ_NEARBY_WIFI && granted) {
+            if (pendingConnectAfterPermission) {
+                pendingConnectAfterPermission = false
+                pendingAutoArmAfterPermission = false
+                triggerConnect()
+            } else if (pendingAutoArmAfterPermission) {
+                pendingAutoArmAfterPermission = false
+                runBackgroundAutoArm(showToast = true, requestPermissionIfMissing = false)
+            }
         } else if (requestCode == REQ_LOCATION && granted) {
             controller.refreshNow()
             refreshNearbySignals()
