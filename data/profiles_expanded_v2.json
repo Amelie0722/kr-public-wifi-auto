@@ -1,0 +1,358 @@
+{
+  "version": 2,
+  "count": 44,
+  "profiles": [
+    {
+      "id": "pub_seoul_sec",
+      "displayName": "서울특별시 공공와이파이 보안",
+      "ssid": "seoul_secure",
+      "provider": "서울 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_seoul_open",
+      "displayName": "서울특별시 공공와이파이 개방",
+      "ssid": "seoul_free_wifi",
+      "provider": "서울 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_busan_sec",
+      "displayName": "부산광역시 공공와이파이 보안",
+      "ssid": "busan_secure",
+      "provider": "부산 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_busan_open",
+      "displayName": "부산광역시 공공와이파이 개방",
+      "ssid": "busan_free_wifi",
+      "provider": "부산 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_incheon_sec",
+      "displayName": "인천광역시 공공와이파이 보안",
+      "ssid": "incheon_secure",
+      "provider": "인천 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_incheon_open",
+      "displayName": "인천광역시 공공와이파이 개방",
+      "ssid": "incheon_free_wifi",
+      "provider": "인천 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_daegu_sec",
+      "displayName": "대구광역시 공공와이파이 보안",
+      "ssid": "daegu_secure",
+      "provider": "대구 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_daegu_open",
+      "displayName": "대구광역시 공공와이파이 개방",
+      "ssid": "daegu_free_wifi",
+      "provider": "대구 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_daejeon_sec",
+      "displayName": "대전광역시 공공와이파이 보안",
+      "ssid": "daejeon_secure",
+      "provider": "대전 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_daejeon_open",
+      "displayName": "대전광역시 공공와이파이 개방",
+      "ssid": "daejeon_free_wifi",
+      "provider": "대전 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_gwangju_sec",
+      "displayName": "광주광역시 공공와이파이 보안",
+      "ssid": "gwangju_secure",
+      "provider": "광주 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_gwangju_open",
+      "displayName": "광주광역시 공공와이파이 개방",
+      "ssid": "gwangju_free_wifi",
+      "provider": "광주 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_ulsan_sec",
+      "displayName": "울산광역시 공공와이파이 보안",
+      "ssid": "ulsan_secure",
+      "provider": "울산 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_ulsan_open",
+      "displayName": "울산광역시 공공와이파이 개방",
+      "ssid": "ulsan_free_wifi",
+      "provider": "울산 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_sejong_sec",
+      "displayName": "세종특별자치시 공공와이파이 보안",
+      "ssid": "sejong_secure",
+      "provider": "세종 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_sejong_open",
+      "displayName": "세종특별자치시 공공와이파이 개방",
+      "ssid": "sejong_free_wifi",
+      "provider": "세종 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_gyeonggi_sec",
+      "displayName": "경기도 공공와이파이 보안",
+      "ssid": "gyeonggi_secure",
+      "provider": "경기 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_gyeonggi_open",
+      "displayName": "경기도 공공와이파이 개방",
+      "ssid": "gyeonggi_free_wifi",
+      "provider": "경기 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_gangwon_sec",
+      "displayName": "강원특별자치도 공공와이파이 보안",
+      "ssid": "gangwon_secure",
+      "provider": "강원 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_gangwon_open",
+      "displayName": "강원특별자치도 공공와이파이 개방",
+      "ssid": "gangwon_free_wifi",
+      "provider": "강원 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_chungbuk_sec",
+      "displayName": "충청북도 공공와이파이 보안",
+      "ssid": "chungbuk_secure",
+      "provider": "충북 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_chungbuk_open",
+      "displayName": "충청북도 공공와이파이 개방",
+      "ssid": "chungbuk_free_wifi",
+      "provider": "충북 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_chungnam_sec",
+      "displayName": "충청남도 공공와이파이 보안",
+      "ssid": "chungnam_secure",
+      "provider": "충남 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_chungnam_open",
+      "displayName": "충청남도 공공와이파이 개방",
+      "ssid": "chungnam_free_wifi",
+      "provider": "충남 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_jeonbuk_sec",
+      "displayName": "전북특별자치도 공공와이파이 보안",
+      "ssid": "jeonbuk_secure",
+      "provider": "전북 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_jeonbuk_open",
+      "displayName": "전북특별자치도 공공와이파이 개방",
+      "ssid": "jeonbuk_free_wifi",
+      "provider": "전북 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_jeonnam_sec",
+      "displayName": "전라남도 공공와이파이 보안",
+      "ssid": "jeonnam_secure",
+      "provider": "전남 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_jeonnam_open",
+      "displayName": "전라남도 공공와이파이 개방",
+      "ssid": "jeonnam_free_wifi",
+      "provider": "전남 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_gyeongbuk_sec",
+      "displayName": "경상북도 공공와이파이 보안",
+      "ssid": "gyeongbuk_secure",
+      "provider": "경북 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_gyeongbuk_open",
+      "displayName": "경상북도 공공와이파이 개방",
+      "ssid": "gyeongbuk_free_wifi",
+      "provider": "경북 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_gyeongnam_sec",
+      "displayName": "경상남도 공공와이파이 보안",
+      "ssid": "gyeongnam_secure",
+      "provider": "경남 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_gyeongnam_open",
+      "displayName": "경상남도 공공와이파이 개방",
+      "ssid": "gyeongnam_free_wifi",
+      "provider": "경남 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "pub_jeju_sec",
+      "displayName": "제주특별자치도 공공와이파이 보안",
+      "ssid": "jeju_secure",
+      "provider": "제주 공공와이파이",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "pub_jeju_open",
+      "displayName": "제주특별자치도 공공와이파이 개방",
+      "ssid": "jeju_free_wifi",
+      "provider": "제주 공공와이파이",
+      "tier": 4,
+      "authType": "OPEN"
+    },
+    {
+      "id": "rail_ktx",
+      "displayName": "KTX 고속열차 Wi-Fi",
+      "ssid": "ktx_wifi",
+      "provider": "한국철도공사",
+      "tier": 1,
+      "authType": "WPA2_PSK"
+    },
+    {
+      "id": "rail_srt",
+      "displayName": "SRT 수서고속철도 Wi-Fi",
+      "ssid": "srt",
+      "provider": "에스알(SR)",
+      "tier": 1,
+      "authType": "WPA2_PSK"
+    },
+    {
+      "id": "sub_metro",
+      "displayName": "도시철도 보안 Wi-Fi",
+      "ssid": "wifi_secure_metro",
+      "provider": "수도권·지방 도시철도",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "sub_gtxa",
+      "displayName": "GTX-A 열차 Wi-Fi",
+      "ssid": "gtx_a_wifi",
+      "provider": "GTX-A 운영사",
+      "tier": 1,
+      "authType": "WPA2_PSK"
+    },
+    {
+      "id": "bus_sec",
+      "displayName": "시외·고속버스 보안 Wi-Fi",
+      "ssid": "publicwifi@bus_secure",
+      "provider": "전국버스운송조합",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    },
+    {
+      "id": "air_icn",
+      "displayName": "인천공항 제1·2터미널 Wi-Fi",
+      "ssid": "airportwifi",
+      "provider": "인천국제공항공사",
+      "tier": 1,
+      "authType": "WPA2_PSK"
+    },
+    {
+      "id": "cafe_sbux",
+      "displayName": "스타벅스 매장 Wi-Fi",
+      "ssid": "kt_starbucks_secure",
+      "provider": "프랜차이즈 카페",
+      "tier": 3,
+      "authType": "WPA2_PSK"
+    },
+    {
+      "id": "cafe_mega",
+      "displayName": "메가MGC커피 매장 Wi-Fi",
+      "ssid": "mega_coffee_wifi",
+      "provider": "프랜차이즈 카페",
+      "tier": 3,
+      "authType": "WPA2_PSK"
+    },
+    {
+      "id": "store_cu",
+      "displayName": "CU 편의점 Wi-Fi",
+      "ssid": "cu_free_wifi",
+      "provider": "생활·편의점",
+      "tier": 3,
+      "authType": "WPA2_PSK"
+    },
+    {
+      "id": "campus_eduroam",
+      "displayName": "대학·연구기관 eduroam",
+      "ssid": "eduroam",
+      "provider": "캠퍼스·학술망",
+      "tier": 1,
+      "authType": "WPA2_EAP"
+    }
+  ]
+}
