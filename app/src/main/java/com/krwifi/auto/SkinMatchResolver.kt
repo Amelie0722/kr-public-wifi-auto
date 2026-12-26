@@ -5,7 +5,12 @@ import java.util.Locale
 
 /** Resolves venue appearance from live SSID, independently of Wi-Fi security. */
 object SkinMatchResolver {
-    const val trademarkSafeMode: Boolean = true
+    @Volatile
+    var trademarkSafeMode: Boolean = true
+
+    @Volatile
+    var selectedSubwayLineId: String = "line2"
+
     private const val DEFAULT_SKIN_ID = "open"
     private var lastObservedSsid: String? = null
     private var manualOverrideId: String? = null
@@ -17,7 +22,8 @@ object SkinMatchResolver {
         put("wifi_secure_metro", "subway")
         listOf("publicwifi@bus_secure", "publicwifi@bus_free", "ex-freewifi").forEach { put(it, "bus") }
         listOf("airportwifi", "kac_free_wifi").forEach { put(it, "airport") }
-        listOf("public wifi secure", "public wifi free", "seoul_secure", "seoul_secure_(3)",
+        listOf(
+            "public wifi secure", "public wifi free", "seoul_secure", "seoul_secure_(3)",
             "seoul", "publicwifi_busan", "incheon_free_wifi", "daejeon_free_wifi",
             "daegu_free_wifi", "gwangju_free_wifi", "ulsan_free_wifi", "sejong_free_wifi"
         ).forEach { put(it, "public") }
@@ -73,6 +79,18 @@ object SkinMatchResolver {
         return presetsById[fallback ?: DEFAULT_SKIN_ID] ?: presetsById.getValue(DEFAULT_SKIN_ID)
     }
 
+    fun resolveSubwayLine(rawSsid: String? = null): SubwayLineSpec {
+        val norm = normalizeSsid(rawSsid)
+        if (!norm.isNullOrBlank()) {
+            when {
+                norm.contains("gtx") -> return SubwayLinePalette.byId("gtxa")
+                norm.contains("arex") -> return SubwayLinePalette.byId("arex")
+                norm.contains("shinbundang") || norm.contains("dxline") -> return SubwayLinePalette.byId("shinbundang")
+            }
+        }
+        return SubwayLinePalette.byId(selectedSubwayLineId)
+    }
+
     fun resolveVisualState(
         isScanning: Boolean,
         isConnected: Boolean,
@@ -94,11 +112,13 @@ object SkinMatchResolver {
 
     fun safeLabel(preset: VenueSkinPreset): String = when (preset.id) {
         "rail" -> "고속철도"
-        "subway" -> "지하철 운행 중"
+        "subway" -> "지하철 승강장"
+        "groundrail" -> "지상철 · 철교"
         "bus" -> "시내·고속버스"
         "airport" -> "공항·터미널"
         "public" -> "공공 공간"
         "cafe" -> "프랜차이즈 카페"
+        "mall" -> "쇼핑몰 · 복합시설"
         "store" -> "편의점 · 영화관"
         "campus" -> "병원 · 캠퍼스"
         else -> "주변 공간 대기 중"
