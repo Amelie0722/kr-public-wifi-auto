@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
 """
 KRWiFi Drop-Pack v1 — OS-agnostic pure-Python drop applier (Zero external dependencies).
-Works identically on Linux, macOS, Git Bash, and Windows PowerShell.
-Usage:
-  python3 scripts/apply_drop.py krwifi_drop_phase2.zip [--dry-run]
 """
 import json
 import os
@@ -69,7 +66,6 @@ def main():
         protected = manifest["protected_blob_shas"]
         whitelist = manifest["payload_whitelist"]
 
-        # 1. Verify no unexpected paths in zip payload/
         payload_entries = [n for n in zf.namelist() if n.startswith("payload/") and not n.endswith("/")]
         wl_set = set(whitelist)
         for entry in payload_entries:
@@ -80,7 +76,6 @@ def main():
         if missing_in_zip:
             raise RuntimeError(f"[ABORT] Whitelist entries missing from ZIP: {missing_in_zip}")
 
-        # 2. Check untracked leftover files in app/src/main/ that could cause Kotlin redeclaration
         porcelain = run_git(["status", "--porcelain"])
         untracked_kt = []
         for line in porcelain.splitlines():
@@ -100,7 +95,6 @@ def main():
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(repo_root / p), str(dst))
 
-        # 3. Align branch & record rollback marker
         if not dry_run:
             run_git(["fetch", "origin", f"+refs/heads/{target_branch}:refs/remotes/origin/{target_branch}"])
             run_git(["checkout", "-B", target_branch, f"origin/{target_branch}"])
@@ -111,10 +105,8 @@ def main():
         else:
             print(f"[DRY-RUN] Current HEAD: {run_git(['rev-parse', 'HEAD'])[:10]} (branch align skipped).")
 
-        # 4. Pre-extract protected SHA gate
         verify_protected(protected, "PRE-EXTRACT")
 
-        # 5. Extract whitelisted payload
         if dry_run:
             print(f"[DRY-RUN] Would extract {len(whitelist)} whitelisted files:")
             for rel in whitelist:
@@ -134,10 +126,8 @@ def main():
                     pass
         print(f"[OK] Extracted {len(whitelist)} whitelisted files.")
 
-    # 6. Post-extract 2nd protected SHA gate
     verify_protected(protected, "POST-EXTRACT")
 
-    # 7. Whitelist-only git add, commit, push
     run_git(["add", "--"] + whitelist)
     staged = run_git(["diff", "--cached", "--name-only"]).splitlines()
     for s in staged:
@@ -152,7 +142,6 @@ def main():
         run_git(["push", "origin", target_branch])
         print(f"[OK] Pushed origin/{target_branch}.")
 
-    # 8. Quarantine applied ZIP cleanly outside working tree
     applied_dir = repo_root / ".git" / "krwifi_applied_drops"
     applied_dir.mkdir(parents=True, exist_ok=True)
     if zip_path.parent == repo_root or str(zip_path).startswith(str(repo_root)):

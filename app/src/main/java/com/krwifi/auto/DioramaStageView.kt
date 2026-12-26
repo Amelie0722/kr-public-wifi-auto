@@ -12,14 +12,14 @@ import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import java.io.File
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * High-precision architectural diorama stage renderer (Phase 2A).
+ * High-precision architectural diorama stage renderer (Phase 2A+).
  * - Image-native 0..1 coordinate mapping via single CENTER_CROP transform
+ * - Compact preview framing support for Settings live card
  * - ARGB_8888 decoding (zero night gradient banding)
  * - Photorealistic 3D sliding PSD doors + 2-car brushed stainless steel departure with gangway
  * - 5-zone dynamic subway line color sync including opposite-wall backlit station signboard
@@ -78,7 +78,6 @@ class DioramaStageView(context: Context) : View(context) {
                 val luma = (r + g + b) / 3
                 val maxC = max(r, max(g, b))
                 val minC = min(r, min(g, b))
-                // Target strictly the neutral grey stripe body while preserving dark door gaps & bright highlights
                 if (luma in 78..146 && (maxC - minC) <= 22) {
                     val shade = luma / 118f
                     val nr = (tr * shade).toInt().coerceIn(0, 255)
@@ -99,9 +98,18 @@ class DioramaStageView(context: Context) : View(context) {
     private var lineSpec: SubwayLineSpec = SubwayLinePalette.byId(SkinMatchResolver.selectedSubwayLineId)
     private var trademarkSafeMode: Boolean = SkinMatchResolver.trademarkSafeMode
 
+    var compactPreviewMode: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                recomputeGeometry(width.toFloat(), height.toFloat())
+                invalidate()
+            }
+        }
+
     private var phase: StagePhase = StagePhase.PARKED_OPEN
-    private var psdOpenFraction: Float = 1f // 1f = fully open, 0f = fully closed
-    private var trainProgress: Float = 0f   // 0f = aligned at platform, 1f = completely departed left
+    private var psdOpenFraction: Float = 1f
+    private var trainProgress: Float = 0f
     private var ambientPhase: Float = 0f
 
     private var seqAnimator: ValueAnimator? = null
@@ -117,7 +125,6 @@ class DioramaStageView(context: Context) : View(context) {
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     }
 
-    // Reusable geometry rects (zero per-frame allocations)
     private val stageDst = RectF()
     private val openingDst = RectF()
     private val headerAccentDst = RectF()
@@ -197,7 +204,6 @@ class DioramaStageView(context: Context) : View(context) {
                 trainProgress = 0f
             }
         } else {
-            // IDLE: show parked open train ready to board unless departure animation is mid-flight
             if (!animateTransition) {
                 cancelSequence()
                 phase = StagePhase.PARKED_OPEN
@@ -208,7 +214,6 @@ class DioramaStageView(context: Context) : View(context) {
         invalidate()
     }
 
-    /** Trigger full 4-step cinematic sequence: Parked Open -> PSD Close -> 2-Car Departure -> Empty Signboard Tunnel. */
     fun triggerDepartureCycle() {
         when (phase) {
             StagePhase.PARKED_OPEN -> startCloseAndDepart(departTrain = true)
@@ -217,7 +222,6 @@ class DioramaStageView(context: Context) : View(context) {
         }
     }
 
-    /** Optional 2-track local custom sign check (only active when trademarkSafeMode == false). */
     fun hasLocalBrandSignPack(): Boolean {
         if (trademarkSafeMode) return false
         val dir = File(context.filesDir, "brand_signs")
@@ -364,23 +368,36 @@ class DioramaStageView(context: Context) : View(context) {
         recomputeGeometry(w.toFloat(), h.toFloat())
     }
 
+    private fun mapNormWithTransform(n: NormRect, scale: Float, dx: Float, dy: Float, sw: Float, sh: Float, out: RectF) {
+        out.set(
+            dx + n.left * sw * scale,
+            dy + n.top * sh * scale,
+            dx + n.right * sw * scale,
+            dy + n.bottom * sh * scale
+        )
+    }
+
     private fun recomputeGeometry(vw: Float, vh: Float) {
         if (vw <= 0f || vh <= 0f) return
         val sw = manifest.sourceWidth
         val sh = manifest.sourceHeight
         val scale = max(vw / sw, vh / sh)
         val dx = (vw - sw * scale) * 0.5f
-        val dy = (vh - sh * scale) * 0.5f
+        val dy = if (compactPreviewMode) {
+            (vh * 0.5f - sh * scale * 0.525f).coerceIn(vh - sh * scale, 0f)
+        } else {
+            (vh - sh * scale) * 0.5f
+        }
         stageDst.set(dx, dy, dx + sw * scale, dy + sh * scale)
 
-        manifest.openingRect.mapToView(vw, vh, sw, sh, openingDst)
-        manifest.headerAccentRect.mapToView(vw, vh, sw, sh, headerAccentDst)
-        manifest.routeSlotRect.mapToView(vw, vh, sw, sh, routeSlotDst)
-        manifest.leftStripeRect.mapToView(vw, vh, sw, sh, leftStripeDst)
-        manifest.rightStripeRect.mapToView(vw, vh, sw, sh, rightStripeDst)
-        manifest.signboardRect.mapToView(vw, vh, sw, sh, signboardDst)
-        manifest.signboardBarRect.mapToView(vw, vh, sw, sh, signboardBarDst)
-        manifest.signboardPillRect.mapToView(vw, vh, sw, sh, signboardPillDst)
+        mapNormWithTransform(manifest.openingRect, scale, dx, dy, sw, sh, openingDst)
+        mapNormWithTransform(manifest.headerAccentRect, scale, dx, dy, sw, sh, headerAccentDst)
+        mapNormWithTransform(manifest.routeSlotRect, scale, dx, dy, sw, sh, routeSlotDst)
+        mapNormWithTransform(manifest.leftStripeRect, scale, dx, dy, sw, sh, leftStripeDst)
+        mapNormWithTransform(manifest.rightStripeRect, scale, dx, dy, sw, sh, rightStripeDst)
+        mapNormWithTransform(manifest.signboardRect, scale, dx, dy, sw, sh, signboardDst)
+        mapNormWithTransform(manifest.signboardBarRect, scale, dx, dy, sw, sh, signboardBarDst)
+        mapNormWithTransform(manifest.signboardPillRect, scale, dx, dy, sw, sh, signboardPillDst)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -400,21 +417,16 @@ class DioramaStageView(context: Context) : View(context) {
         val lineColor = lineSpec.color
         val breath = 0.5f - 0.5f * cos(ambientPhase * 2.0 * Math.PI).toFloat()
 
-        // 1. Base layer: Parked Open vs Opposite-Wall Signboard Tunnel
         val showOpenCabin = (phase == StagePhase.PARKED_OPEN || phase == StagePhase.CLOSING_PSD || phase == StagePhase.OPENING_PSD)
         if (showOpenCabin && openBmp != null) {
             canvas.drawBitmap(openBmp, null, stageDst, bitmapPaint)
-            // Zone 2: Parked side-glass neutral stripe tint
             drawSideStripes(canvas, lineColor, night)
-            // Zone 3: Open cabin interior route map LED
             drawCabinRouteLed(canvas, lineColor, breath)
         } else if (tunnelBmp != null) {
             canvas.drawBitmap(tunnelBmp, null, stageDst, bitmapPaint)
-            // Zone 5: Opposite trackside backlit station signboard dynamic line tint & badge
             drawTracksideSignboard(canvas, lineColor, night)
         }
 
-        // 2. Departing 2-car brushed stainless train (between tunnel backdrop and PSD/FG!)
         if (phase == StagePhase.DEPARTING_TRAIN && spriteBase != null) {
             val tintedTrain = BitmapPool.getTintedSprite(
                 spriteBase,
@@ -425,21 +437,18 @@ class DioramaStageView(context: Context) : View(context) {
             drawTwoCarDeparture(canvas, tintedTrain, night)
         }
 
-        // 3. Sliding photorealistic 3D PSD door leaves (clipped strictly to openingRect)
         if (psdBmp != null && psdOpenFraction < 0.999f) {
             drawSlidingPsdDoors(canvas, psdBmp, lineColor, night)
         }
 
-        // 4. Foreground architectural depth mask (header, brushed pillars, floor, smoke-tinted side glass)
         if (!showOpenCabin && fgBmp != null) {
             canvas.drawBitmap(fgBmp, null, stageDst, bitmapPaint)
         }
 
-        // 5. Zone 1: Top lintel architectural line color accent channel (always crisp above doorway)
         drawHeaderLintelAccent(canvas, lineColor, night)
-
-        // 6. Central subtle status ring / OPEN_WARNING amber guard
-        drawCenterStatusCue(canvas, lineColor, breath, night)
+        if (!compactPreviewMode) {
+            drawCenterStatusCue(canvas, lineColor, breath, night)
+        }
     }
 
     private fun drawHeaderLintelAccent(canvas: Canvas, lineColor: Int, night: Boolean) {
@@ -465,12 +474,10 @@ class DioramaStageView(context: Context) : View(context) {
         val x1 = r.right - padX
         val barH = max(2.2f * density, r.height() * 0.10f)
 
-        // Active line bar
         fillPaint.color = lineColor
         fillPaint.alpha = 225
         canvas.drawRoundRect(x0, cy - barH * 0.5f, x1, cy + barH * 0.5f, barH * 0.5f, barH * 0.5f, fillPaint)
 
-        // 5 station nodes (center current station glows softly)
         val count = 5
         val step = (x1 - x0) / (count - 1)
         val baseDotR = max(2.8f * density, r.height() * 0.115f)
@@ -498,12 +505,10 @@ class DioramaStageView(context: Context) : View(context) {
         val pill = signboardPillDst
         if (bar.width() <= 4f) return
 
-        // Paint active line color cleanly onto the horizontal bar of the opposite-wall backlit signboard
         fillPaint.color = lineColor
         fillPaint.alpha = if (night) 235 else 245
         canvas.drawRect(bar, fillPaint)
 
-        // Left & right white station dots inside the colored bar
         val dotR = bar.height() * 0.34f
         val dotInset = bar.width() * 0.068f
         fillPaint.color = 0xFFF4F7FA.toInt()
@@ -511,7 +516,6 @@ class DioramaStageView(context: Context) : View(context) {
         canvas.drawCircle(bar.left + dotInset, bar.centerY(), dotR, fillPaint)
         canvas.drawCircle(bar.right - dotInset, bar.centerY(), dotR, fillPaint)
 
-        // Central glowing white pill with active line color border
         val pillRadius = pill.height() * 0.5f
         fillPaint.color = 0xFFF7FAFC.toInt()
         fillPaint.alpha = 252
@@ -522,7 +526,6 @@ class DioramaStageView(context: Context) : View(context) {
         strokePaint.strokeWidth = max(2.2f * density, pill.height() * 0.11f)
         canvas.drawRoundRect(pill, pillRadius, pillRadius, strokePaint)
 
-        // Line badge text inside central pill (respecting trademarkSafeMode)
         val badgeText = if (trademarkSafeMode) lineSpec.shortBadge else lineSpec.title
         textPaint.color = 0xFF1E293B.toInt()
         textPaint.textSize = (pill.height() * 0.48f).coerceIn(10f * density, 20f * density)
@@ -532,17 +535,14 @@ class DioramaStageView(context: Context) : View(context) {
     }
 
     private fun drawTwoCarDeparture(canvas: Canvas, sprite: Bitmap, night: Boolean) {
-        // Scale sprite height so body & stripe align tightly with parked side-glass stripe level
         val openH = openingDst.height()
         val trainH = openH * 1.07f
         val trainW = trainH * (sprite.width.toFloat() / sprite.height.toFloat())
         val gangwayW = max(14f * density, trainH * 0.032f)
 
-        // Align sprite bottom cleanly to platform sill
         val trainBottom = openingDst.bottom + openH * 0.015f
         val trainTop = trainBottom - trainH
 
-        // Start centered on doorway, accelerate completely past the left viewport edge
         val startX = openingDst.centerX() - trainW * 0.46f
         val totalTravel = trainW * 2.15f + gangwayW + width * 0.35f
         val car1Left = startX - totalTravel * trainProgress
@@ -551,18 +551,15 @@ class DioramaStageView(context: Context) : View(context) {
         trainDst1.set(car1Left, trainTop, car1Left + trainW, trainBottom)
         trainDst2.set(car2Left, trainTop, car2Left + trainW, trainBottom)
 
-        // Slight night ambient tint on exterior car body
         val prevFilter = bitmapPaint.colorFilter
         if (night) {
             bitmapPaint.colorFilter = PorterDuffColorFilter(0x380D1B2A, PorterDuff.Mode.SRC_ATOP)
         }
 
-        // Car 1
         if (trainDst1.right > 0f && trainDst1.left < width) {
             canvas.drawBitmap(sprite, null, trainDst1, bitmapPaint)
         }
 
-        // Dark accordion gangway bellows connecting Car 1 & Car 2
         val gx0 = trainDst1.right - 3f * density
         val gx1 = trainDst2.left + 3f * density
         if (gx1 > 0f && gx0 < width) {
@@ -570,7 +567,6 @@ class DioramaStageView(context: Context) : View(context) {
             fillPaint.color = 0xFF181D24.toInt()
             fillPaint.alpha = 255
             canvas.drawRect(gangwayDst, fillPaint)
-            // Subtle vertical accordion ribs
             strokePaint.color = 0xFF333B46.toInt()
             strokePaint.alpha = 220
             strokePaint.strokeWidth = max(1f, density * 1.1f)
@@ -582,7 +578,6 @@ class DioramaStageView(context: Context) : View(context) {
             }
         }
 
-        // Car 2 + clean rounded metallic end-cap on trailing rear edge (no razor-cut look)
         if (trainDst2.right > 0f && trainDst2.left < width) {
             canvas.drawBitmap(sprite, null, trainDst2, bitmapPaint)
             val capW = max(8f * density, trainW * 0.018f)
@@ -611,7 +606,6 @@ class DioramaStageView(context: Context) : View(context) {
         canvas.save()
         canvas.clipRect(o)
 
-        // Left door leaf slides left; right door leaf slides right
         psdSrcLeft.set(0, 0, bmpHalfW, psdBmp.height)
         psdDstLeft.set(o.left - slideOffset, o.top, o.left + halfW - slideOffset, o.bottom)
         canvas.drawBitmap(psdBmp, psdSrcLeft, psdDstLeft, bitmapPaint)
@@ -620,7 +614,6 @@ class DioramaStageView(context: Context) : View(context) {
         psdDstRight.set(o.left + halfW + slideOffset, o.top, o.right + slideOffset, o.bottom)
         canvas.drawBitmap(psdBmp, psdSrcRight, psdDstRight, bitmapPaint)
 
-        // Zone 4: Crisp thin dynamic line-color strip centered on each sliding PSD leaf's frosted safety band
         val bandMidY = o.top + o.height() * ((manifest.psdSafetyBandLocalTop + manifest.psdSafetyBandLocalBottom) * 0.5f)
         val stripeHalfH = max(1.8f * density, o.height() * 0.0042f)
         val frameInset = o.width() * 0.044f
@@ -649,12 +642,11 @@ class DioramaStageView(context: Context) : View(context) {
     private fun drawCenterStatusCue(canvas: Canvas, lineColor: Int, breath: Float, night: Boolean) {
         val cx = openingDst.centerX()
         val cy = openingDst.top + openingDst.height() * 0.58f
-        val baseR = 46f * density
+        val baseR = 44f * density
 
         if (visualState == ConnectionVisualState.OPEN_WARNING) {
-            // Mandatory #F59E0B amber warning ring
             strokePaint.color = 0xFFF59E0B.toInt()
-            strokePaint.alpha = (180 + (75 * breath)).toInt()
+            strokePaint.alpha = (185 + (70 * breath)).toInt()
             strokePaint.strokeWidth = 3f * density
             canvas.drawCircle(cx, cy, baseR + 6f * density * breath, strokePaint)
 
@@ -663,14 +655,13 @@ class DioramaStageView(context: Context) : View(context) {
             canvas.drawCircle(cx, cy, baseR, fillPaint)
         } else if (visualState == ConnectionVisualState.SCANNING) {
             strokePaint.color = lineColor
-            strokePaint.alpha = (140 + (100 * breath)).toInt()
+            strokePaint.alpha = (145 + (95 * breath)).toInt()
             strokePaint.strokeWidth = 2.5f * density
             canvas.drawCircle(cx, cy, baseR * (0.85f + 0.35f * breath), strokePaint)
-        } else {
-            // Subtle architectural touch-affordance halo (keeps diorama unobstructed)
-            strokePaint.color = if (visualState == ConnectionVisualState.SECURE_CONNECTED) lineColor else if (night) 0x88CBD5E1.toInt() else 0x66475569
-            strokePaint.alpha = if (visualState == ConnectionVisualState.SECURE_CONNECTED) (125 + (65 * breath)).toInt() else 90
-            strokePaint.strokeWidth = 1.8f * density
+        } else if (visualState == ConnectionVisualState.SECURE_CONNECTED) {
+            strokePaint.color = lineColor
+            strokePaint.alpha = (115 + (60 * breath)).toInt()
+            strokePaint.strokeWidth = 2f * density
             canvas.drawCircle(cx, cy, baseR * (0.94f + 0.06f * breath), strokePaint)
         }
     }
