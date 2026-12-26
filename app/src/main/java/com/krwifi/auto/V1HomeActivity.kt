@@ -22,6 +22,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.*
 import java.util.Calendar
 
@@ -81,6 +82,19 @@ class V1HomeActivity : Activity() {
             else -> (resources.configuration.uiMode and 0x30) == 0x20
         }
     } ?: false
+
+    private fun applySystemBarContrast(isLightBackground: Boolean) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.setSystemBarsAppearance(
+                if (isLightBackground) WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS else 0,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+            )
+            window.insetsController?.setSystemBarsAppearance(
+                if (isLightBackground) WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS else 0,
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
+        }
+    }
 
     private fun roundedBg(fill: Int, radiusDp: Float, strokeColor: Int = 0, strokeDp: Float = 0f): GradientDrawable =
         GradientDrawable().apply {
@@ -306,8 +320,14 @@ class V1HomeActivity : Activity() {
         setContentView(root)
         when (tab) {
             "홈" -> home()
-            "목록" -> listing()
-            else -> settings()
+            "목록" -> {
+                applySystemBarContrast(isLightBackground = !isDarkScreen)
+                listing()
+            }
+            else -> {
+                applySystemBarContrast(isLightBackground = false)
+                settings()
+            }
         }
         root.requestApplyInsets()
     }
@@ -395,12 +415,14 @@ class V1HomeActivity : Activity() {
         }
     }
 
-    private fun statusSubtitleFor(state: ConnectionVisualState, ssid: String?, isDiorama: Boolean): String = when (state) {
-        ConnectionVisualState.IDLE -> if (isDiorama) {
-            if (uiPrefs.getBoolean("manual_skin_preview", false)) "중앙 출입문 탭 · PSD 닫힘 및 2량 출발 체험"
-            else "중앙 출입문을 탭해 공공 Wi-Fi 연결"
-        } else {
-            "중앙 버튼을 탭해 공공 Wi-Fi 연결"
+    private fun statusSubtitleFor(state: ConnectionVisualState, ssid: String?, skinId: String): String = when (state) {
+        ConnectionVisualState.IDLE -> when (skinId) {
+            "subway" -> if (uiPrefs.getBoolean("manual_skin_preview", false)) "중앙 출입문 탭 · PSD 닫힘 및 2량 출발 체험" else "중앙 출입문을 탭해 공공 Wi-Fi 연결"
+            "open" -> "중앙 무선 허브를 탭해 공공 Wi-Fi 연결"
+            "rail" -> "창문 · 전광판을 탭해 고속철도 Wi-Fi 연결"
+            "cafe" -> "커피 바를 탭해 매장 Wi-Fi 연결"
+            "public" -> "중앙 키오스크를 탭해 공공 Wi-Fi 연결"
+            else -> "중앙 버튼을 탭해 공공 Wi-Fi 연결"
         }
         ConnectionVisualState.SCANNING -> "주변 네트워크 탐색 중"
         ConnectionVisualState.SECURE_CONNECTED -> if (!ssid.isNullOrBlank()) "암호화 연결 확인 · $ssid" else "암호화 연결 확인"
@@ -437,8 +459,7 @@ class V1HomeActivity : Activity() {
         }
         venueLabel.text = lineTitle
         if (::connectionLabel.isInitialized) {
-            val isDiorama = StageLayoutSpecs.forSkin(selectedSkin.id) != null
-            connectionLabel.text = statusSubtitleFor(displayed, currentLiveSsid, isDiorama)
+            connectionLabel.text = statusSubtitleFor(displayed, currentLiveSsid, selectedSkin.id)
             val isNight = resolveAtmosphere().let { it.dark || it.stars }
             connectionLabel.setTextColor(
                 when {
@@ -503,6 +524,8 @@ class V1HomeActivity : Activity() {
         val isManualPreview = uiPrefs.getBoolean("manual_skin_preview", false)
         skin = initialSkin
 
+        applySystemBarContrast(isLightBackground = !isNight)
+
         root.removeAllViews()
         root.setPadding(0, 0, 0, 0)
         root.setBackgroundColor(if (isNight) 0xFF131B29.toInt() else 0xFFF2EFE9.toInt())
@@ -521,20 +544,27 @@ class V1HomeActivity : Activity() {
             dioramaView = stage
             scene.addView(stage, FrameLayout.LayoutParams(-1, -1))
 
+            // 124dp transparent central click target positioned over each stage's focal zone
             val centerTarget = View(this@V1HomeActivity).apply {
                 isClickable = true
                 isFocusable = true
-                contentDescription = "공공 Wi-Fi 연결 및 열차 연출"
+                contentDescription = "공공 Wi-Fi 연결 및 무대 연출"
                 setOnClickListener { triggerPrimaryWifiAction(it) }
                 setOnLongClickListener {
                     stage.triggerDepartureCycle()
                     true
                 }
             }
+            val topOffsetDp = when (initialSkin.id) {
+                "open" -> 150
+                "cafe" -> 150
+                "public" -> 90
+                else -> 42
+            }
             scene.addView(
                 centerTarget,
-                FrameLayout.LayoutParams(dp(112), dp(112), Gravity.CENTER).apply {
-                    topMargin = dp(42)
+                FrameLayout.LayoutParams(dp(128), dp(128), Gravity.CENTER).apply {
+                    topMargin = dp(topOffsetDp)
                 }
             )
         } else {
@@ -629,7 +659,7 @@ class V1HomeActivity : Activity() {
             setPadding(0, dp(4), 0, 0)
         }
         connectionLabel = txt(
-            statusSubtitleFor(displayed, currentLiveSsid, isDiorama),
+            statusSubtitleFor(displayed, currentLiveSsid, initialSkin.id),
             12f,
             when {
                 displayed == ConnectionVisualState.OPEN_WARNING -> colAmber
@@ -647,6 +677,7 @@ class V1HomeActivity : Activity() {
         headerCard.addView(subRow)
         headerWrap.addView(headerCard)
 
+        // Subway 12-line dynamic chips (strictly only on subway stage)
         if (initialSkin.id == "subway") {
             val lineStripScroll = HorizontalScrollView(this@V1HomeActivity).apply {
                 isHorizontalScrollBarEnabled = false
@@ -893,7 +924,7 @@ class V1HomeActivity : Activity() {
         }
 
         // Section 1: 3D Diorama Skin & Time Preview
-        section("스킨 11종 · 주야간 미리보기", "지하철 승강장은 3D 산업 메탈 디오라마가 즉시 적용됩니다") {
+        section("스킨 11종 · 주야간 미리보기", "지하철 · 메인 라운지 · 고속철도 · 카페 · 공공공간 5무대 실사 3D 적용") {
             val previewFrame = FrameLayout(this@V1HomeActivity).apply {
                 background = roundedBg(0xFF0E131B.toInt(), 16f, 0xFF2A3342.toInt(), 1f)
             }
@@ -917,8 +948,9 @@ class V1HomeActivity : Activity() {
                     }
                     settingsMiniDiorama = mini
                     previewFrame.addView(mini, FrameLayout.LayoutParams(-1, -1))
+                    val chipText = if (skin.id == "subway") "3D 적용됨 · 탭해서 출발 테스트" else "3D 실사 적용됨 · 탭해서 연출 테스트"
                     previewFrame.addView(
-                        badgePill("3D 적용됨 · 탭해서 출발 테스트", 0xCC0F172A.toInt(), 0xFFF8FAFC.toInt()),
+                        badgePill(chipText, 0xCC0F172A.toInt(), 0xFFF8FAFC.toInt()),
                         FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
                             rightMargin = dp(10)
                             bottomMargin = dp(10)
@@ -931,7 +963,7 @@ class V1HomeActivity : Activity() {
                     }
                     previewFrame.addView(fallback, FrameLayout.LayoutParams(-1, -1))
                     previewFrame.addView(
-                        badgePill("Phase 3 디오라마 예정", 0xCC0F172A.toInt(), 0xFFCBD5E1.toInt()),
+                        badgePill("Phase 3B 디오라마 예정", 0xCC0F172A.toInt(), 0xFFCBD5E1.toInt()),
                         FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
                             rightMargin = dp(10)
                             bottomMargin = dp(10)
@@ -1145,7 +1177,7 @@ class V1HomeActivity : Activity() {
         }
 
         body.addView(
-            txt("KRWiFi v1.0 · Phase 2A Industrial Metal Diorama", 11.5f, 0xFF64748B.toInt()).apply {
+            txt("KRWiFi v1.0 · Phase 3A Real Architectural 5-Stage Suite", 11.5f, 0xFF64748B.toInt()).apply {
                 gravity = Gravity.CENTER
                 setPadding(0, dp(4), 0, dp(16))
             },

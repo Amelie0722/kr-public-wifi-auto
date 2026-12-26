@@ -15,15 +15,18 @@ import java.io.File
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 /**
- * High-precision architectural diorama stage renderer (Phase 2A+).
- * - Image-native 0..1 coordinate mapping via single CENTER_CROP transform
- * - Compact preview framing support for Settings live card
- * - ARGB_8888 decoding (zero night gradient banding)
- * - Photorealistic 3D sliding PSD doors + 2-car brushed stainless steel departure with gangway
- * - 5-zone dynamic subway line color sync including opposite-wall backlit station signboard
- * - Zero-permission View.performHapticFeedback safety (0% SecurityException risk)
+ * Multi-stage architectural diorama renderer (Phase 3A).
+ * - Strictly isolates subway-only overlays (PSD, 2-car train, route LED, trackside signboard, lintel)
+ * - Bespoke live animations for:
+ *   - subway: 3D sliding PSD + 2-car departure + 5-zone line color sync
+ *   - open:   Han River Lounge brushed-silver hub LED ring + radar sweep + tap pulse
+ *   - rail:   KTX/SRT 300km/h window speed streaks + overhead dark-glass LED dot-matrix marquee
+ *   - cafe:   Rising coffee steam wisps + warm brass pendant breathing + wall placard status
+ *   - public: Civic atrium digital kiosk live Wi-Fi radar dashboard
+ * - ARGB_8888 decoding (zero banding) + zero-permission performHapticFeedback
  */
 class DioramaStageView(context: Context) : View(context) {
 
@@ -36,7 +39,7 @@ class DioramaStageView(context: Context) : View(context) {
     }
 
     private object BitmapPool {
-        private val cache = LruCache<String, Bitmap>(14)
+        private val cache = LruCache<String, Bitmap>(18)
         private val tintedSpriteCache = LruCache<Int, Bitmap>(6)
 
         fun load(context: Context, name: String): Bitmap? {
@@ -111,9 +114,11 @@ class DioramaStageView(context: Context) : View(context) {
     private var psdOpenFraction: Float = 1f
     private var trainProgress: Float = 0f
     private var ambientPhase: Float = 0f
+    private var interactionBurst: Float = 0f // 0f = idle, >0..1 = active ripple/boost on non-subway stages
 
     private var seqAnimator: ValueAnimator? = null
     private var ambientAnimator: ValueAnimator? = null
+    private var burstAnimator: ValueAnimator? = null
     private var visibleNow: Boolean = true
 
     private val density = resources.displayMetrics.density
@@ -124,6 +129,12 @@ class DioramaStageView(context: Context) : View(context) {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     }
+    private val subTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+    }
+    private val steamPath = Path()
+    private val clipPath = Path()
 
     private val stageDst = RectF()
     private val openingDst = RectF()
@@ -141,16 +152,23 @@ class DioramaStageView(context: Context) : View(context) {
     private val trainDst1 = RectF()
     private val trainDst2 = RectF()
     private val gangwayDst = RectF()
+    private val tempRect = RectF()
 
     init {
         setLayerType(LAYER_TYPE_HARDWARE, null)
     }
 
     private fun isNightMode(): Boolean = atmosphere.dark || atmosphere.stars
+    private fun isSubway(): Boolean = manifest.skinId == "subway"
 
     fun setManifest(next: StageManifest) {
         if (manifest.skinId != next.skinId) {
+            cancelSequence()
             manifest = next
+            phase = StagePhase.PARKED_OPEN
+            psdOpenFraction = 1f
+            trainProgress = 0f
+            interactionBurst = 0f
             recomputeGeometry(width.toFloat(), height.toFloat())
             invalidate()
         }
@@ -179,6 +197,13 @@ class DioramaStageView(context: Context) : View(context) {
     fun setConnectionState(next: ConnectionVisualState, animateTransition: Boolean = true) {
         val prev = visualState
         visualState = next
+        if (!isSubway()) {
+            if (prev != next && animateTransition) {
+                triggerInteractiveBurst()
+            }
+            invalidate()
+            return
+        }
         if (next == ConnectionVisualState.OPEN_WARNING) {
             safeHaptic(HapticFeedbackConstants.REJECT)
             if (animateTransition && phase == StagePhase.PARKED_OPEN) {
@@ -214,11 +239,37 @@ class DioramaStageView(context: Context) : View(context) {
         invalidate()
     }
 
+    /** Triggers the hero interaction of whichever 3D stage is currently active. */
     fun triggerDepartureCycle() {
-        when (phase) {
-            StagePhase.PARKED_OPEN -> startCloseAndDepart(departTrain = true)
-            StagePhase.EMPTY_TUNNEL -> startOpenDoors()
-            else -> Unit
+        if (isSubway()) {
+            when (phase) {
+                StagePhase.PARKED_OPEN -> startCloseAndDepart(departTrain = true)
+                StagePhase.EMPTY_TUNNEL -> startOpenDoors()
+                else -> Unit
+            }
+        } else {
+            triggerInteractiveBurst()
+        }
+    }
+
+    private fun triggerInteractiveBurst() {
+        safeHaptic(HapticFeedbackConstants.CLOCK_TICK)
+        burstAnimator?.cancel()
+        burstAnimator?.removeAllUpdateListeners()
+        burstAnimator = ValueAnimator.ofFloat(0.01f, 1f).apply {
+            duration = 1400L
+            interpolator = DecelerateInterpolator(1.4f)
+            addUpdateListener {
+                interactionBurst = it.animatedValue as Float
+                invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    interactionBurst = 0f
+                    invalidate()
+                }
+            })
+            start()
         }
     }
 
@@ -315,7 +366,7 @@ class DioramaStageView(context: Context) : View(context) {
     private fun startAmbient() {
         if (!visibleNow || ambientAnimator != null || !isAttachedToWindow) return
         ambientAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 2400L
+            duration = 2600L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
@@ -341,6 +392,10 @@ class DioramaStageView(context: Context) : View(context) {
 
     fun stop() {
         cancelSequence()
+        burstAnimator?.cancel()
+        burstAnimator?.removeAllUpdateListeners()
+        burstAnimator?.removeAllListeners()
+        burstAnimator = null
         pauseAnimations()
     }
 
@@ -384,7 +439,7 @@ class DioramaStageView(context: Context) : View(context) {
         val scale = max(vw / sw, vh / sh)
         val dx = (vw - sw * scale) * 0.5f
         val dy = if (compactPreviewMode) {
-            (vh * 0.5f - sh * scale * 0.525f).coerceIn(vh - sh * scale, 0f)
+            (vh * 0.5f - sh * scale * manifest.previewFocusY).coerceIn(vh - sh * scale, 0f)
         } else {
             (vh - sh * scale) * 0.5f
         }
@@ -408,14 +463,23 @@ class DioramaStageView(context: Context) : View(context) {
         if (stageDst.isEmpty) recomputeGeometry(vw, vh)
 
         val night = isNightMode()
+        val breath = 0.5f - 0.5f * cos(ambientPhase * 2.0 * Math.PI).toFloat()
+
+        if (isSubway()) {
+            drawSubwayStage(canvas, night, breath)
+        } else {
+            drawArchitecturalVenueStage(canvas, night, breath)
+        }
+    }
+
+    // ==================== 1. SUBWAY STAGE (ISOLATED 100%) ====================
+    private fun drawSubwayStage(canvas: Canvas, night: Boolean, breath: Float) {
         val openBmp = BitmapPool.load(context, if (night) manifest.nightOpenDrawable else manifest.dayOpenDrawable)
         val tunnelBmp = BitmapPool.load(context, if (night) manifest.nightTunnelDrawable else manifest.dayTunnelDrawable)
         val psdBmp = BitmapPool.load(context, if (night) manifest.nightPsdDrawable else manifest.dayPsdDrawable)
         val fgBmp = BitmapPool.load(context, if (night) manifest.nightForegroundDrawable else manifest.dayForegroundDrawable)
         val spriteBase = BitmapPool.load(context, manifest.trainSpriteDrawable)
-
         val lineColor = lineSpec.color
-        val breath = 0.5f - 0.5f * cos(ambientPhase * 2.0 * Math.PI).toFloat()
 
         val showOpenCabin = (phase == StagePhase.PARKED_OPEN || phase == StagePhase.CLOSING_PSD || phase == StagePhase.OPENING_PSD)
         if (showOpenCabin && openBmp != null) {
@@ -447,10 +511,280 @@ class DioramaStageView(context: Context) : View(context) {
 
         drawHeaderLintelAccent(canvas, lineColor, night)
         if (!compactPreviewMode) {
-            drawCenterStatusCue(canvas, lineColor, breath, night)
+            drawSubwayStatusCue(canvas, lineColor, breath)
         }
     }
 
+    // ==================== 2. PHASE 3A ARCHITECTURAL STAGES (OPEN / RAIL / CAFE / PUBLIC) ====================
+    private fun drawArchitecturalVenueStage(canvas: Canvas, night: Boolean, breath: Float) {
+        val backdrop = BitmapPool.load(context, if (night) manifest.nightOpenDrawable else manifest.dayOpenDrawable)
+        if (backdrop != null) {
+            canvas.drawBitmap(backdrop, null, stageDst, bitmapPaint)
+        }
+
+        val statusColor = when (visualState) {
+            ConnectionVisualState.OPEN_WARNING -> 0xFFF59E0B.toInt()
+            ConnectionVisualState.SECURE_CONNECTED -> 0xFF10B981.toInt()
+            ConnectionVisualState.SCANNING -> 0xFF3182F6.toInt()
+            ConnectionVisualState.IDLE -> if (night) 0xFF60A5FA.toInt() else 0xFF3182F6.toInt()
+        }
+
+        when (manifest.skinId) {
+            "open" -> drawOpenLoungeEffects(canvas, statusColor, breath, night)
+            "rail" -> drawRailKtxEffects(canvas, statusColor, breath, night)
+            "cafe" -> drawCafeBarEffects(canvas, statusColor, breath, night)
+            "public" -> drawPublicAtriumEffects(canvas, statusColor, breath, night)
+        }
+    }
+
+    private fun drawOpenLoungeEffects(canvas: Canvas, statusColor: Int, breath: Float, night: Boolean) {
+        val h = openingDst
+        if (h.width() <= 4f) return
+
+        // Sleek elliptical LED under-glow hugging the brushed-silver circular hub base
+        tempRect.set(
+            h.left - h.width() * 0.03f,
+            h.top + h.height() * 0.24f,
+            h.right + h.width() * 0.03f,
+            h.bottom + h.height() * 0.08f
+        )
+
+        // Soft diffused under-glow
+        strokePaint.color = statusColor
+        strokePaint.strokeWidth = max(4.5f * density, h.height() * 0.14f)
+        strokePaint.alpha = (if (night) 85 else 65) + (45 * breath).toInt()
+        canvas.drawOval(tempRect, strokePaint)
+
+        // Crisp inner LED rim
+        strokePaint.color = statusColor
+        strokePaint.strokeWidth = max(2.2f * density, h.height() * 0.055f)
+        strokePaint.alpha = (180 + 70 * breath).toInt()
+        canvas.drawOval(tempRect, strokePaint)
+
+        // Scanning rotating highlight arc or interactive tap pulse
+        if (visualState == ConnectionVisualState.SCANNING || interactionBurst > 0f) {
+            val activeP = if (interactionBurst > 0f) interactionBurst else ambientPhase
+            val expand = activeP * h.width() * 0.55f
+            tempRect.set(
+                h.left - expand,
+                h.top + h.height() * 0.15f - expand * 0.34f,
+                h.right + expand,
+                h.bottom + expand * 0.34f
+            )
+            strokePaint.color = statusColor
+            strokePaint.strokeWidth = 2.4f * density
+            strokePaint.alpha = ((1f - activeP) * 210f).toInt().coerceIn(0, 210)
+            canvas.drawOval(tempRect, strokePaint)
+        }
+
+        // Subtle status dot on front center bezel of hub
+        fillPaint.color = statusColor
+        fillPaint.alpha = (195 + 60 * breath).toInt()
+        canvas.drawCircle(h.centerX(), h.bottom - h.height() * 0.14f, max(2.6f * density, h.height() * 0.055f), fillPaint)
+    }
+
+    private fun drawRailKtxEffects(canvas: Canvas, statusColor: Int, breath: Float, night: Boolean) {
+        // 1. Clipped high-speed horizontal motion light streaks inside the panoramic train window
+        val w = openingDst
+        if (w.width() > 8f) {
+            canvas.save()
+            clipPath.reset()
+            val corner = min(w.width(), w.height()) * 0.085f
+            clipPath.addRoundRect(w, corner, corner, Path.Direction.CW)
+            canvas.clipPath(clipPath)
+
+            val speedMult = when {
+                interactionBurst > 0f -> 3.0f
+                visualState == ConnectionVisualState.SCANNING -> 2.4f
+                else -> 1.35f
+            }
+            strokePaint.strokeCap = Paint.Cap.ROUND
+            for (i in 0..6) {
+                val p = (ambientPhase * speedMult + i * 0.143f) % 1f
+                val y = w.top + w.height() * (0.14f + i * 0.12f)
+                val segLen = w.width() * (0.16f + (i % 3) * 0.08f)
+                val xEnd = w.right + segLen * 0.3f - p * (w.width() + segLen * 1.4f)
+                val xStart = xEnd + segLen
+                strokePaint.color = if (night) {
+                    if (i % 2 == 0) 0xFFFDE68A.toInt() else 0xFF93C5FD.toInt()
+                } else {
+                    0xFFFFFFFF.toInt()
+                }
+                strokePaint.strokeWidth = (1.3f + (i % 2) * 0.9f) * density
+                strokePaint.alpha = ((sin(p * Math.PI).toFloat()) * (if (night) 135f else 95f)).toInt().coerceIn(0, 160)
+                canvas.drawLine(xStart, y, xEnd, y, strokePaint)
+            }
+            strokePaint.strokeCap = Paint.Cap.BUTT
+            canvas.restore()
+        }
+
+        // 2. Overhead dark-glass dot-matrix LED display (routeSlotRect)
+        val led = routeSlotDst
+        if (led.width() > 8f) {
+            canvas.save()
+            canvas.clipRect(led)
+
+            // Deep LED glass backing
+            fillPaint.color = 0xD80A0F16.toInt()
+            canvas.drawRoundRect(led, 3f * density, 3f * density, fillPaint)
+
+            val ledColor = when (visualState) {
+                ConnectionVisualState.OPEN_WARNING -> 0xFFF59E0B.toInt()
+                ConnectionVisualState.SECURE_CONNECTED -> 0xFF34D399.toInt()
+                ConnectionVisualState.SCANNING -> 0xFF38BDF8.toInt()
+                ConnectionVisualState.IDLE -> if (interactionBurst > 0f) 0xFF38BDF8.toInt() else 0xFFFBBF24.toInt()
+            }
+
+            // Left status LED pill dot
+            val dotR = max(2.2f * density, led.height() * 0.16f)
+            fillPaint.color = ledColor
+            fillPaint.alpha = (180 + 75 * breath).toInt()
+            canvas.drawCircle(led.left + led.height() * 0.55f, led.centerY(), dotR, fillPaint)
+
+            // Crisp LED display text
+            val msg = when {
+                visualState == ConnectionVisualState.OPEN_WARNING -> "보안 주의 · 개방형 네트워크"
+                visualState == ConnectionVisualState.SCANNING -> "고속열차 Wi-Fi 탐색 중..."
+                visualState == ConnectionVisualState.SECURE_CONNECTED -> "고속철도 Wi-Fi · 안심 연결"
+                interactionBurst > 0f -> "300 km/h · 신호 최적화 확인"
+                else -> "고속철도 객실 · Wi-Fi 대기"
+            }
+            textPaint.color = ledColor
+            textPaint.textSize = (led.height() * 0.46f).coerceIn(8.5f * density, 14f * density)
+            val fm = textPaint.fontMetrics
+            val baseline = led.centerY() - (fm.ascent + fm.descent) * 0.5f
+            canvas.drawText(msg, led.centerX() + led.height() * 0.18f, baseline, textPaint)
+
+            canvas.restore()
+        }
+    }
+
+    private fun drawCafeBarEffects(canvas: Canvas, statusColor: Int, breath: Float, night: Boolean) {
+        // 1. Minimalist architectural typography cleanly centered inside the blank framed wall board
+        val board = routeSlotDst
+        if (board.width() > 16f) {
+            val boardAccent = when (visualState) {
+                ConnectionVisualState.OPEN_WARNING -> 0xFFD97706.toInt()
+                ConnectionVisualState.SECURE_CONNECTED -> 0xFF059669.toInt()
+                ConnectionVisualState.SCANNING -> 0xFF2563EB.toInt()
+                ConnectionVisualState.IDLE -> 0xFF57534E.toInt()
+            }
+            val titleText = if (trademarkSafeMode) "CAFE WI-FI" else "ROASTERY WI-FI"
+            val statusLine = when {
+                visualState == ConnectionVisualState.OPEN_WARNING -> "보안 주의 · 개방형"
+                visualState == ConnectionVisualState.SCANNING -> "매장 네트워크 확인 중..."
+                visualState == ConnectionVisualState.SECURE_CONNECTED -> "암호화 연결 완료"
+                interactionBurst > 0f -> "신호 감도 양호 · 준비됨"
+                else -> "터치해 Wi-Fi 연결"
+            }
+
+            // Thin hairline accent bar at top of inner board
+            val barW = board.width() * 0.24f
+            fillPaint.color = boardAccent
+            fillPaint.alpha = 200
+            canvas.drawRoundRect(
+                board.centerX() - barW * 0.5f,
+                board.top + board.height() * 0.26f,
+                board.centerX() + barW * 0.5f,
+                board.top + board.height() * 0.285f,
+                2f * density, 2f * density, fillPaint
+            )
+
+            textPaint.color = if (night) 0xFF292524.toInt() else 0xFF1C1917.toInt()
+            textPaint.textSize = (board.height() * 0.155f).coerceIn(10f * density, 16f * density)
+            canvas.drawText(titleText, board.centerX(), board.top + board.height() * 0.52f, textPaint)
+
+            subTextPaint.color = boardAccent
+            subTextPaint.textSize = (board.height() * 0.115f).coerceIn(8.5f * density, 13f * density)
+            canvas.drawText(statusLine, board.centerX(), board.top + board.height() * 0.72f, subTextPaint)
+        }
+
+        // 2. Soft rising translucent steam wisps curling up from the white ceramic cup rim
+        val cup = openingDst
+        if (cup.width() > 8f) {
+            val cx = cup.centerX() - cup.width() * 0.04f
+            val rimY = cup.top + cup.height() * 0.08f
+            val steamMaxH = cup.height() * (if (interactionBurst > 0f) 1.55f else 1.25f)
+
+            strokePaint.color = if (night) 0xFFFFF7ED.toInt() else 0xFFFFFFFF.toInt()
+            strokePaint.strokeCap = Paint.Cap.ROUND
+            for (i in 0..2) {
+                val p = (ambientPhase + i * 0.333f) % 1f
+                val rise = p * steamMaxH
+                val baseOffsetX = (i - 1) * cup.width() * 0.15f
+                val sway = sin((p * 2.0 * Math.PI + i * 1.4)).toFloat() * cup.width() * 0.08f
+                val yBot = rimY - rise * 0.35f
+                val yTop = rimY - rise - cup.height() * 0.22f
+
+                steamPath.reset()
+                steamPath.moveTo(cx + baseOffsetX, yBot)
+                steamPath.quadTo(
+                    cx + baseOffsetX + sway,
+                    (yBot + yTop) * 0.5f,
+                    cx + baseOffsetX - sway * 0.6f,
+                    yTop
+                )
+                strokePaint.strokeWidth = (2.6f + p * 2.2f) * density
+                strokePaint.alpha = (sin(p * Math.PI).toFloat() * (if (night) 110f else 135f)).toInt().coerceIn(0, 150)
+                canvas.drawPath(steamPath, strokePaint)
+            }
+            strokePaint.strokeCap = Paint.Cap.BUTT
+        }
+    }
+
+    private fun drawPublicAtriumEffects(canvas: Canvas, statusColor: Int, breath: Float, night: Boolean) {
+        val k = routeSlotDst
+        if (k.width() <= 10f) return
+
+        canvas.save()
+        canvas.clipRect(k)
+
+        // Subtle dark-glass UI glow inside the vertical kiosk display
+        val cx = k.centerX()
+        val cy = k.top + k.height() * 0.44f
+        val maxR = k.width() * 0.36f
+
+        // Expanding radar rings
+        val speed = if (visualState == ConnectionVisualState.SCANNING || interactionBurst > 0f) 1.8f else 1.0f
+        for (i in 0..2) {
+            val p = (ambientPhase * speed + i * 0.333f) % 1f
+            val r = maxR * (0.22f + p * 0.85f)
+            strokePaint.color = statusColor
+            strokePaint.strokeWidth = max(1.5f * density, k.width() * 0.015f)
+            strokePaint.alpha = ((1f - p) * (if (night) 195f else 175f)).toInt().coerceIn(0, 210)
+            canvas.drawCircle(cx, cy, r, strokePaint)
+        }
+
+        // Core signal node
+        fillPaint.color = statusColor
+        fillPaint.alpha = (205 + 50 * breath).toInt()
+        canvas.drawCircle(cx, cy, max(4f * density, k.width() * 0.065f), fillPaint)
+
+        // Kiosk typography
+        val title = when (visualState) {
+            ConnectionVisualState.OPEN_WARNING -> "개방형 주의"
+            ConnectionVisualState.SECURE_CONNECTED -> "안심 연결됨"
+            ConnectionVisualState.SCANNING -> "신호 탐색 중"
+            ConnectionVisualState.IDLE -> if (interactionBurst > 0f) "공공망 확인 중" else "공공 Wi-Fi"
+        }
+        val sub = when (visualState) {
+            ConnectionVisualState.OPEN_WARNING -> "암호화 미확인"
+            ConnectionVisualState.SECURE_CONNECTED -> "보안 암호화 활성"
+            else -> "PUBLIC ZONE"
+        }
+
+        textPaint.color = 0xFFF8FAFC.toInt()
+        textPaint.textSize = (k.width() * 0.135f).coerceIn(8.5f * density, 14f * density)
+        canvas.drawText(title, cx, k.top + k.height() * 0.72f, textPaint)
+
+        subTextPaint.color = statusColor
+        subTextPaint.textSize = (k.width() * 0.095f).coerceIn(7.5f * density, 11f * density)
+        canvas.drawText(sub, cx, k.top + k.height() * 0.81f, subTextPaint)
+
+        canvas.restore()
+    }
+
+    // ==================== SUBWAY HELPER DRAWING METHODS ====================
     private fun drawHeaderLintelAccent(canvas: Canvas, lineColor: Int, night: Boolean) {
         fillPaint.color = lineColor
         fillPaint.alpha = if (night) 235 else 215
@@ -639,7 +973,7 @@ class DioramaStageView(context: Context) : View(context) {
         canvas.restore()
     }
 
-    private fun drawCenterStatusCue(canvas: Canvas, lineColor: Int, breath: Float, night: Boolean) {
+    private fun drawSubwayStatusCue(canvas: Canvas, lineColor: Int, breath: Float) {
         val cx = openingDst.centerX()
         val cy = openingDst.top + openingDst.height() * 0.58f
         val baseR = 44f * density
