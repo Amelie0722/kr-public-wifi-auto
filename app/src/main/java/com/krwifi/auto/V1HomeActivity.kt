@@ -29,13 +29,15 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.time.ZoneId
+import java.time.ZonedDateTime
 
 /**
- * KRWiFi v2 Phase 1 Core Home Activity (Option A Architectural Ambient Glass).
- * - Single setContentView() lifecycle; zero full-tree rebuilds on state change.
- * - Real-time ConnectivityManager.NetworkCallback via WifiConnectionController.
- * - Dead-center 156dp Wi-Fi Connect/Disconnect button (4 states) across all venues.
- * - Home debug UI (auto-return, subway line chips) completely removed and isolated to Settings.
+ * KRWiFi v2 Phase 2 Home Activity (Layout 2: Upper Showcase + Lower Thumb Zone, Method X).
+ * - Band 1 (0..12%): Clean top bar (venue pill + settings gear).
+ * - Band 2 (12..50%): Wide-open architectural photo showcase with 0% UI obstruction.
+ * - Band 3 (52..85%): One-handed thumb-zone core column dynamically anchored >= 18dp above bottom sheet.
+ * - Band 4..5 (86..100%): WRAP_CONTENT collapsed bottom sheet with zero text clipping.
  */
 class V1HomeActivity : Activity() {
 
@@ -54,6 +56,7 @@ class V1HomeActivity : Activity() {
     private var sheetExpanded: Boolean = false
     private var lastSnapshot: WifiConnectionController.LiveWifiSnapshot? = null
     private var pendingConnectAfterPermission = false
+    private var timeMode: String = "auto" // "auto" | "day" | "night"
 
     // Persistent View References (created once in onCreate, never rebuilt via setContentView)
     private lateinit var rootContainer: FrameLayout
@@ -82,6 +85,7 @@ class V1HomeActivity : Activity() {
 
     private var topInsetPx = 0
     private var bottomInsetPx = 0
+    private var collapsedSheetHeightPx = 0
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
     private fun dpf(v: Float): Float = v * resources.displayMetrics.density
@@ -91,6 +95,7 @@ class V1HomeActivity : Activity() {
         configureEdgeToEdge()
 
         selectedIds.addAll(selectionPrefs.getStringSet("selected", emptySet()).orEmpty())
+        timeMode = uiPrefs.getString("time_mode", "auto") ?: "auto"
         uiPrefs.getString("manual_venue_id", null)?.takeIf { it.isNotBlank() }?.let { savedId ->
             SkinMatchResolver.setManualChipOverride(savedId, null)
         }
@@ -120,6 +125,7 @@ class V1HomeActivity : Activity() {
     }
 
     override fun onDestroy() {
+        backdropView.release()
         controller.shutdown()
         super.onDestroy()
     }
@@ -131,6 +137,17 @@ class V1HomeActivity : Activity() {
             return
         }
         super.onBackPressed()
+    }
+
+    private fun isNightNow(): Boolean = when (timeMode) {
+        "day" -> false
+        "night" -> true
+        else -> {
+            val hour = runCatching {
+                ZonedDateTime.now(ZoneId.of("Asia/Seoul")).hour
+            }.getOrDefault(12)
+            hour < 6 || hour >= 18
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -154,7 +171,7 @@ class V1HomeActivity : Activity() {
             setBackgroundColor(OptionATokens.BG_BASE)
         }
 
-        // Layer 1: Ambient Glass Backdrop (350ms venue crossfade)
+        // Layer 1: Architectural Photo Backdrop (Layout 2 focal scrim + 350ms crossfade)
         backdropView = AmbientBackdropView(this)
         rootContainer.addView(
             backdropView,
@@ -164,7 +181,7 @@ class V1HomeActivity : Activity() {
             )
         )
 
-        // Layer 2: Clean Top Bar (Venue Pill + Settings Gear ONLY; zero debug UI)
+        // Layer 2: Band 1 Clean Top Bar (Venue Pill + Settings Gear ONLY; zero debug UI)
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -227,11 +244,11 @@ class V1HomeActivity : Activity() {
             )
         )
 
-        // Layer 3: Dead-Center Core Column (156dp Wi-Fi Button + Status Title/Sub)
+        // Layer 3: Band 3 Lower Thumb-Zone Core Column (opens Band 2 12..50% for pure photo showcase)
         coreColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(20), 0, dp(20), dp(44))
+            setPadding(dp(20), 0, dp(20), 0)
         }
 
         coreButton = CoreWifiButtonView(this).apply {
@@ -241,17 +258,18 @@ class V1HomeActivity : Activity() {
 
         stateTitleView = TextView(this).apply {
             text = "공공 Wi-Fi 대기 중"
-            textSize = 18f
+            textSize = 19f
             setTextColor(OptionATokens.TEXT_PRIMARY)
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
+            setShadowLayer(dpf(8f), 0f, dpf(2f), 0xCC000000.toInt())
         }
         coreColumn.addView(
             stateTitleView,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(20) }
+            ).apply { topMargin = dp(16) }
         )
 
         stateSubView = TextView(this).apply {
@@ -261,24 +279,28 @@ class V1HomeActivity : Activity() {
             gravity = Gravity.CENTER
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
+            setShadowLayer(dpf(6f), 0f, dpf(1f), 0xCC000000.toInt())
         }
         coreColumn.addView(
             stateSubView,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
+            ).apply { topMargin = dp(5) }
         )
 
+        // Reserved height slot (INVISIBLE when inactive) prevents vertical button jumping on state change
         helperChip = TextView(this).apply {
-            visibility = View.GONE
+            text = "위치 권한 허용해 현재 SSID · 장소 자동 감지"
+            visibility = View.INVISIBLE
+            isClickable = false
             textSize = 12f
             setTextColor(OptionATokens.TEXT_PRIMARY)
             setTypeface(null, Typeface.BOLD)
             setPadding(dp(14), dp(8), dp(14), dp(8))
             background = OptionATokens.pillDrawable(
                 density,
-                fillColor = 0xD91E293B.toInt(),
+                fillColor = 0xD9141B26.toInt(),
                 strokeColor = OptionATokens.BORDER_STRONG
             )
             gravity = Gravity.CENTER
@@ -288,7 +310,7 @@ class V1HomeActivity : Activity() {
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(14) }
+            ).apply { topMargin = dp(12) }
         )
 
         rootContainer.addView(
@@ -296,9 +318,18 @@ class V1HomeActivity : Activity() {
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            )
+                Gravity.BOTTOM
+            ).apply { bottomMargin = dp(114) }
         )
+
+        // Sync backdrop focal scrim & state halo directly to coreButton's real on-screen Y coordinate
+        coreColumn.addOnLayoutChangeListener { _, _, top, _, _, _, _, _, _ ->
+            val btnTop = top + coreButton.top.toFloat()
+            val btnCenter = btnTop + coreButton.height * 0.5f
+            if (btnCenter > 0f) {
+                backdropView.setCoreFocalAnchor(btnCenter, btnTop)
+            }
+        }
 
         // Layer 4: Scrim behind expanded bottom sheet
         sheetScrim = View(this).apply {
@@ -314,7 +345,7 @@ class V1HomeActivity : Activity() {
             )
         )
 
-        // Layer 5: Bottom Sheet (76dp collapsed bar -> expandable vertical Toss-style card list)
+        // Layer 5: Band 5 Bottom Sheet (WRAP_CONTENT collapsed -> zero clipping; expandable card list)
         sheetContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -327,7 +358,7 @@ class V1HomeActivity : Activity() {
 
         val handleBar = View(this).apply {
             background = GradientDrawable().apply {
-                setColor(0x4DFFFFFF)
+                setColor(0x55FFFFFF)
                 cornerRadius = dpf(99f)
             }
         }
@@ -369,7 +400,7 @@ class V1HomeActivity : Activity() {
         headerTextCol.addView(sheetMeta, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(2) })
+        ).apply { topMargin = dp(3) })
 
         sheetHeader.addView(headerTextCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -378,11 +409,22 @@ class V1HomeActivity : Activity() {
             textSize = 12f
             setTextColor(OptionATokens.TEXT_SECONDARY)
             setTypeface(null, Typeface.BOLD)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(12), dp(7), dp(12), dp(7))
             background = OptionATokens.pillDrawable(density, fillColor = OptionATokens.SURFACE_CARD)
         }
         sheetHeader.addView(sheetChevron)
         sheetContainer.addView(sheetHeader)
+
+        // Dynamically lock coreColumn >= 18dp above the actual collapsed bottom sheet height (font-scale safe)
+        sheetContainer.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
+            if (!sheetExpanded) {
+                val measured = bottom - top
+                if (measured > 0 && measured != collapsedSheetHeightPx) {
+                    collapsedSheetHeightPx = measured
+                    applyCoreThumbAnchor()
+                }
+            }
+        }
 
         // Expandable Body
         sheetBody = LinearLayout(this).apply {
@@ -477,7 +519,7 @@ class V1HomeActivity : Activity() {
             sheetContainer,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(76),
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM
             )
         )
@@ -489,24 +531,35 @@ class V1HomeActivity : Activity() {
             bottomInsetPx = bars.bottom
             topBar.setPadding(dp(20), topInsetPx + dp(12), dp(20), dp(10))
             applySheetGeometry()
+            applyCoreThumbAnchor()
             insets
         }
 
         renderFilterChips()
     }
 
+    private fun applyCoreThumbAnchor() {
+        val lp = coreColumn.layoutParams as FrameLayout.LayoutParams
+        val sheetH = if (collapsedSheetHeightPx > 0) collapsedSheetHeightPx else (dp(88) + bottomInsetPx)
+        val desiredMargin = sheetH + dp(18)
+        if (lp.bottomMargin != desiredMargin) {
+            lp.bottomMargin = desiredMargin
+            coreColumn.layoutParams = lp
+        }
+    }
+
     private fun applySheetGeometry() {
         val lp = sheetContainer.layoutParams as FrameLayout.LayoutParams
         val screenH = resources.displayMetrics.heightPixels
         if (sheetExpanded) {
-            lp.height = (screenH * 0.66f).toInt().coerceAtLeast(dp(360))
+            lp.height = (screenH * 0.66f).toInt().coerceAtLeast(dp(380))
             sheetContainer.setPadding(0, 0, 0, bottomInsetPx)
             sheetBody.visibility = View.VISIBLE
             sheetScrim.visibility = View.VISIBLE
             sheetChevron.text = "닫기 ▼"
         } else {
-            lp.height = dp(76) + bottomInsetPx
-            sheetContainer.setPadding(0, 0, 0, bottomInsetPx)
+            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+            sheetContainer.setPadding(0, 0, 0, bottomInsetPx + dp(6))
             sheetBody.visibility = View.GONE
             sheetScrim.visibility = View.GONE
             sheetChevron.text = "열기 ▲"
@@ -589,7 +642,12 @@ class V1HomeActivity : Activity() {
         val venueLabel = SkinMatchResolver.safeLabel(preset)
         val accent = OptionATokens.stateAccent(snap.visualState)
 
-        backdropView.transitionTo(preset.id, snap.visualState, animate = true)
+        backdropView.transitionTo(
+            venueId = preset.id,
+            state = snap.visualState,
+            isNight = isNightNow(),
+            animate = true
+        )
         coreButton.setVisualState(snap.visualState, animate = true)
 
         venuePillLabel.text = venueLabel
@@ -601,7 +659,7 @@ class V1HomeActivity : Activity() {
                 stateSubView.text = snap.statusHint ?: when {
                     !snap.wifiEnabled -> "Wi-Fi를 켜면 원탭 자동연결이 동작합니다"
                     selectedIds.isEmpty() -> "하단 목록에서 공공 Wi-Fi를 선택해 주세요"
-                    else -> "선택된 ${selectedIds.size}개 프로필 · 중앙 버튼 1탭 연결"
+                    else -> "선택된 ${selectedIds.size}개 프로필 · 버튼 1탭 연결"
                 }
             }
             ConnectionVisualState.SCANNING -> {
@@ -625,22 +683,25 @@ class V1HomeActivity : Activity() {
             }
         }
 
-        // Contextual Helper Chip (only when actionable: SSID masked or Wi-Fi off)
+        // Contextual Helper Chip (uses INVISIBLE when hidden so thumb-zone button never jumps)
         when {
             !snap.wifiEnabled -> {
                 helperChip.visibility = View.VISIBLE
+                helperChip.isClickable = true
                 helperChip.text = "인터넷 패널에서 Wi-Fi 켜기"
                 helperChip.setOnClickListener { openInternetDisconnectPanel() }
             }
             snap.ssidMasked && !controller.hasLocationPermission() -> {
                 helperChip.visibility = View.VISIBLE
+                helperChip.isClickable = true
                 helperChip.text = "위치 권한 허용해 현재 SSID · 장소 자동 감지"
                 helperChip.setOnClickListener {
                     requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), REQ_LOCATION)
                 }
             }
             else -> {
-                helperChip.visibility = View.GONE
+                helperChip.visibility = View.INVISIBLE
+                helperChip.isClickable = false
                 helperChip.setOnClickListener(null)
             }
         }
@@ -888,7 +949,7 @@ class V1HomeActivity : Activity() {
         }
 
         val header = TextView(this).apply {
-            text = "설정 · 공간 프리뷰"
+            text = "설정 · 공간 배경 프리뷰"
             textSize = 17f
             setTextColor(OptionATokens.TEXT_PRIMARY)
             setTypeface(null, Typeface.BOLD)
@@ -906,9 +967,62 @@ class V1HomeActivity : Activity() {
 
         var dialogRef: AlertDialog? = null
 
+        // Day / Night / Auto Segmented Control
+        val timeLabel = TextView(this).apply {
+            text = "시간대 분위기 (주간 · 야간 실사 전환)"
+            textSize = 13f
+            setTextColor(OptionATokens.TEXT_SECONDARY)
+            setTypeface(null, Typeface.BOLD)
+        }
+        body.addView(timeLabel, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) })
+
+        val segmentRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = OptionATokens.glassCardDrawable(
+                density,
+                fillColor = 0xFF0B1018.toInt(),
+                strokeColor = OptionATokens.BORDER_GLASS,
+                radiusDp = 14f
+            )
+        }
+        val modes = listOf("auto" to "자동", "day" to "주간", "night" to "야간")
+        for ((modeKey, modeTitle) in modes) {
+            val active = timeMode == modeKey
+            val seg = TextView(this).apply {
+                text = modeTitle
+                textSize = 12f
+                setTextColor(if (active) OptionATokens.TEXT_PRIMARY else OptionATokens.TEXT_MUTED)
+                setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(9), dp(8), dp(9))
+                background = if (active) {
+                    OptionATokens.glassCardDrawable(
+                        density,
+                        fillColor = OptionATokens.ACCENT_IDLE,
+                        strokeColor = 0x44FFFFFF,
+                        radiusDp = 10f
+                    )
+                } else null
+                setOnClickListener {
+                    it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    timeMode = modeKey
+                    uiPrefs.edit().putString("time_mode", modeKey).apply()
+                    lastSnapshot?.let { snap -> applyLiveSnapshot(snap) }
+                    dialogRef?.dismiss()
+                }
+            }
+            segmentRow.addView(seg, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        body.addView(segmentRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(16) })
+
         // 2-Column Venue Skin Grid (isolated in Settings, never blocks real Wi-Fi actions)
         val gridLabel = TextView(this).apply {
-            text = "장소 분위기 미리보기 (연결 동작 유지)"
+            text = "장소 배경 선택 (실사 배경 적용: ● 표시)"
             textSize = 13f
             setTextColor(OptionATokens.TEXT_SECONDARY)
             setTypeface(null, Typeface.BOLD)
@@ -917,6 +1031,7 @@ class V1HomeActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(8) })
 
+        val nightFlag = isNightNow()
         val presets = VenueSkinPresets.all
         var i = 0
         while (i < presets.size) {
@@ -925,8 +1040,10 @@ class V1HomeActivity : Activity() {
                 val idx = i + col
                 if (idx < presets.size) {
                     val preset = presets[idx]
+                    val hasPhoto = VenueThemeRegistry.hasDrawableAsset(this, preset.id, nightFlag)
+                    val prefix = if (hasPhoto) "● " else ""
                     val tile = TextView(this).apply {
-                        text = SkinMatchResolver.safeLabel(preset)
+                        text = prefix + SkinMatchResolver.safeLabel(preset)
                         textSize = 12f
                         setTextColor(OptionATokens.TEXT_PRIMARY)
                         setTypeface(null, Typeface.BOLD)
@@ -935,7 +1052,7 @@ class V1HomeActivity : Activity() {
                         background = OptionATokens.glassCardDrawable(
                             density,
                             fillColor = OptionATokens.SURFACE_CARD,
-                            strokeColor = (OptionATokens.venueAmbientTint(preset.id) and 0x00FFFFFF) or (0x88 shl 24),
+                            strokeColor = (OptionATokens.venueAmbientTint(preset.id) and 0x00FFFFFF) or (0x99 shl 24),
                             radiusDp = 14f
                         )
                         setOnClickListener {
@@ -1075,7 +1192,7 @@ class V1HomeActivity : Activity() {
         updateSheetSummary()
         renderProfileCards()
         lastSnapshot?.let { applyLiveSnapshot(it) }
-        toast("기본 공공 Wi-Fi를 선택했습니다. 중앙 버튼으로 바로 연결하세요.")
+        toast("기본 공공 Wi-Fi를 선택했습니다. 버튼으로 바로 연결하세요.")
     }
 
     private fun openInternetDisconnectPanel() {
