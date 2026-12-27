@@ -1,0 +1,2303 @@
+package com.krwifi.auto
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.StateListDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.text.InputType
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+
+/**
+ * KRWiFi v0.1.5 Home Activity — Samsung One UI Native Dark Redesign.
+ * - Pure native Android View + WindowInsets API (zero AndroidX dependencies).
+ * - Single-column upper hero (#000000) with topInset + 16dp safe spacing and 0px status bar overlap.
+ * - Persistent One UI dark bottom sheet (#101012) with 22dp cards (#17171A), #3E91FF switches/accents.
+ * - Single-source profile bucket aggregation (activeReadyCount + manualExcludedCount + reviewProfiles == totalCount)
+ *   and B-plan collapsible '수동 설정·확인 필요' section at bottom of main list.
+ * - Preserves Galaxy 3-line portal guide card, Seven_wifi one-time default-OFF migration,
+ *   security address dialog, Captive Portal 1-tap launch, and all 0-Diff protected files.
+ */
+class V1HomeActivity : Activity() {
+
+    private data class ProfileBuckets(
+        val totalCount: Int,
+        val mainProfiles: List<Profile>,
+        val reviewProfiles: List<Profile>,
+        val activeReadyCount: Int,
+        val manualExcludedCount: Int
+    )
+
+    private val selectionPrefs by lazy { getSharedPreferences("selection", 0) }
+    private val domainPrefs by lazy { getSharedPreferences("local_domains", 0) }
+    private val uiPrefs by lazy { getSharedPreferences("ui", 0) }
+
+    private lateinit var controller: WifiConnectionController
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var debouncedAutoArmTask: Runnable? = null
+
+    private var profiles: List<Profile> = emptyList()
+    private val excludedIds = linkedSetOf<String>()
+    private var autoArmEnabled: Boolean = true
+    private var excludeOpenWifi: Boolean = false
+    private var nearbySignals: Map<String, Int> = emptyMap()
+    private var dbSource: String = "내장"
+    private var dbVersion: String = ""
+    private var activeFilterKey: String = FILTER_ALL
+    private var sheetCollapsed: Boolean = true
+    private var lastSnapshot: WifiConnectionController.LiveWifiSnapshot? = null
+    private var pendingConnectAfterPermission = false
+    private var pendingAutoArmAfterPermission = false
+
+    private lateinit var rootContainer: FrameLayout
+    private lateinit var mainColumn: LinearLayout
+    private lateinit var heroSection: LinearLayout
+    private lateinit var statusBadgePill: LinearLayout
+    private lateinit var statusDotView: View
+    private lateinit var statusBadgeText: TextView
+    private lateinit var settingsBtn: FrameLayout
+    private lateinit var settingsGearIcon: SettingsGearIconView
+    private lateinit var heroTitleView: TextView
+    private lateinit var heroSubView: TextView
+    private lateinit var primaryActionBtn: TextView
+    private lateinit var secondaryRow: LinearLayout
+    private lateinit var secondaryLeftBtn: TextView
+    private lateinit var secondaryRightBtn: TextView
+
+    private lateinit var sheetSpacer: View
+    private lateinit var sheetContainer: LinearLayout
+    private lateinit var sheetTitleView: TextView
+    private lateinit var sheetMetaView: TextView
+    private lateinit var sheetChevronView: TextView
+    private lateinit var sheetScroll: ScrollView
+    private lateinit var sheetOpenSwitch: Switch
+    private lateinit var sheetResetBtn: TextView
+    private lateinit var filterRow: LinearLayout
+    private lateinit var profileListContainer: LinearLayout
+
+    private var suppressSheetSwitchEvent = false
+    private var insetsListenerInstalled = false
+    private var initialHeroLeft = 0
+    private var initialHeroTop = 0
+    private var initialHeroRight = 0
+    private var initialHeroBottom = 0
+    private var initialSheetLeft = 0
+    private var initialSheetTop = 0
+    private var initialSheetRight = 0
+    private var initialSheetBottom = 0
+    private var topInsetPx = 0
+    private var bottomInsetPx = 0
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        configureEdgeToEdge()
+
+        autoArmEnabled = uiPrefs.getBoolean(KEY_AUTO_ARM_ENABLED, true)
+        excludeOpenWifi = uiPrefs.getBoolean(KEY_EXCLUDE_OPEN_WIFI, false)
+        if (uiPrefs.contains(KEY_EXCLUDED_IDS)) {
+            excludedIds.addAll(uiPrefs.getStringSet(KEY_EXCLUDED_IDS, emptySet()).orEmpty())
+        }
+        if (!uiPrefs.getBoolean(KEY_MIGRATED_SEVEN_WIFI_DEFAULT_OFF_V1, false)) {
+            excludedIds.add(SEVEN_WIFI_PROFILE_ID)
+            uiPrefs.edit()
+                .putStringSet(KEY_EXCLUDED_IDS, excludedIds.toSet())
+                .putBoolean(KEY_MIGRATED_SEVEN_WIFI_DEFAULT_OFF_V1, true)
+                .apply()
+        }
+        SkinMatchResolver.clearManualChipOverride()
+
+        controller = WifiConnectionController(this) { msg ->
+            android.util.Log.i("KRWiFiPortal", msg)
+        }
+
+        buildOneUiHierarchyOnce()
+        setContentView(rootContainer)
+        installWindowInsetsOnce()
+
+        loadProfiles(forceRemote = false)
+        Scheduler.schedule(this)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        requestInsetsSync()
+        controller.startObserving { snapshot ->
+            applyLiveSnapshot(snapshot)
+        }
+        refreshNearbySignals()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyDarkSystemBarAppearance()
+            requestInsetsSync()
+        }
+    }
+
+    override fun onStop() {
+        debouncedAutoArmTask?.let { uiHandler.removeCallbacks(it) }
+        controller.stopObserving()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        debouncedAutoArmTask?.let { uiHandler.removeCallbacks(it) }
+        controller.shutdown()
+        super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun configureEdgeToEdge() {
+        window.setDecorFitsSystemWindows(false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        window.decorView.setBackgroundColor(COLOR_BG_ROOT)
+        window.decorView.post { applyDarkSystemBarAppearance() }
+    }
+
+    private fun applyDarkSystemBarAppearance() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.insetsController?.setSystemBarsAppearance(
+                0,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            )
+        }
+    }
+
+    private fun resolveStatusBarHeightFallbackPx(): Int {
+        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val fromRes = if (resId > 0) resources.getDimensionPixelSize(resId) else 0
+        return if (fromRes > 0) fromRes else dp(28)
+    }
+
+    private fun extractTopInsetPx(insets: WindowInsets?): Int {
+        val raw = if (insets == null) {
+            0
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            insets.getInsets(
+                WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()
+            ).top
+        } else {
+            @Suppress("DEPRECATION")
+            insets.systemWindowInsetTop
+        }
+        return if (raw > 0) raw else resolveStatusBarHeightFallbackPx()
+    }
+
+    private fun extractBottomInsetPx(insets: WindowInsets?): Int {
+        if (insets == null) return 0
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            insets.getInsets(WindowInsets.Type.systemBars()).bottom
+        } else {
+            @Suppress("DEPRECATION")
+            insets.systemWindowInsetBottom
+        }
+    }
+
+    private fun applyResolvedInsets(resolvedTop: Int, resolvedBottom: Int) {
+        val safeTop = if (resolvedTop > 0) resolvedTop else resolveStatusBarHeightFallbackPx()
+        val safeBottom = resolvedBottom.coerceAtLeast(0)
+        topInsetPx = safeTop
+        bottomInsetPx = safeBottom
+
+        val targetHeroTop = initialHeroTop + safeTop + dp(16)
+        if (heroSection.paddingTop != targetHeroTop ||
+            heroSection.paddingLeft != initialHeroLeft ||
+            heroSection.paddingRight != initialHeroRight ||
+            heroSection.paddingBottom != initialHeroBottom
+        ) {
+            heroSection.setPadding(
+                initialHeroLeft,
+                targetHeroTop,
+                initialHeroRight,
+                initialHeroBottom
+            )
+        }
+
+        val targetSheetBottom = initialSheetBottom + safeBottom
+        if (sheetContainer.paddingBottom != targetSheetBottom ||
+            sheetContainer.paddingLeft != initialSheetLeft ||
+            sheetContainer.paddingTop != initialSheetTop ||
+            sheetContainer.paddingRight != initialSheetRight
+        ) {
+            sheetContainer.setPadding(
+                initialSheetLeft,
+                initialSheetTop,
+                initialSheetRight,
+                targetSheetBottom
+            )
+        }
+    }
+
+    private fun installWindowInsetsOnce() {
+        if (insetsListenerInstalled) return
+        insetsListenerInstalled = true
+
+        // Prevent Theme.Material.Light.NoActionBar's screen_simple.xml LinearLayout (fitsSystemWindows=true)
+        // from intercepting or zeroing insets before our layout applies them.
+        (findViewById<View>(android.R.id.content)?.parent as? View)?.setFitsSystemWindows(false)
+
+        window.decorView.setOnApplyWindowInsetsListener { view, insets ->
+            val resolvedTop = extractTopInsetPx(insets)
+            val resolvedBottom = extractBottomInsetPx(insets)
+            applyResolvedInsets(resolvedTop, resolvedBottom)
+            view.onApplyWindowInsets(insets)
+        }
+
+        rootContainer.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                requestInsetsSync()
+            }
+
+            override fun onViewDetachedFromWindow(v: View) = Unit
+        })
+
+        requestInsetsSync()
+        window.decorView.post { requestInsetsSync() }
+    }
+
+    private fun requestInsetsSync() {
+        val currentRootInsets = window.decorView.rootWindowInsets
+        if (currentRootInsets != null) {
+            applyResolvedInsets(
+                extractTopInsetPx(currentRootInsets),
+                extractBottomInsetPx(currentRootInsets)
+            )
+        } else {
+            applyResolvedInsets(resolveStatusBarHeightFallbackPx(), bottomInsetPx)
+        }
+        if (window.decorView.isAttachedToWindow) {
+            window.decorView.requestApplyInsets()
+        }
+    }
+
+    private fun buildOneUiHierarchyOnce() {
+        val density = resources.displayMetrics.density
+
+        rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(COLOR_BG_ROOT)
+        }
+
+        mainColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(COLOR_BG_ROOT)
+        }
+
+        // Upper single-column One UI Hero section (#000000)
+        heroSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), 0, dp(16), dp(16))
+        }
+        initialHeroLeft = heroSection.paddingLeft
+        initialHeroTop = heroSection.paddingTop
+        initialHeroRight = heroSection.paddingRight
+        initialHeroBottom = heroSection.paddingBottom
+
+        val heroTopRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
+        }
+
+        statusBadgePill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(14), dp(6))
+            background = pillDrawable(density, tintedFill(COLOR_ACCENT_BLUE, 0x24))
+        }
+        statusDotView = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(COLOR_ACCENT_BLUE)
+            }
+        }
+        statusBadgePill.addView(statusDotView, LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+            marginEnd = dp(8)
+        })
+        statusBadgeText = TextView(this).apply {
+            text = "자동 연결 준비"
+            textSize = 13f
+            setTextColor(COLOR_ACCENT_BLUE)
+            setTypeface(null, Typeface.BOLD)
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        statusBadgePill.addView(statusBadgeText)
+
+        heroTopRow.addView(
+            statusBadgePill,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        heroTopRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+
+        settingsBtn = FrameLayout(this).apply {
+            background = pillDrawable(density, COLOR_BG_CARD, COLOR_DIVIDER_CHIP)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "설정"
+            settingsGearIcon = SettingsGearIconView(this@V1HomeActivity).apply {
+                setIconTint(COLOR_TEXT_PRIMARY)
+            }
+            addView(settingsGearIcon, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                openSettingsSheet()
+            }
+        }
+        heroTopRow.addView(settingsBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
+        heroSection.addView(
+            heroTopRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        heroTitleView = TextView(this).apply {
+            text = "공공 Wi-Fi 준비 중"
+            textSize = 28f
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTypeface(null, Typeface.BOLD)
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        heroSection.addView(
+            heroTitleView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        )
+
+        heroSubView = TextView(this).apply {
+            text = "근처 공공 Wi-Fi에 자동으로 연결해요"
+            textSize = 13f
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        heroSection.addView(
+            heroSubView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        )
+
+        primaryActionBtn = TextView(this).apply {
+            text = "자동 연결 켜기"
+            textSize = 15f
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(52)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = roundedDrawable(density, COLOR_ACCENT_BLUE, radiusDp = 22f)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                onPrimaryActionTapped()
+            }
+        }
+        heroSection.addView(
+            primaryActionBtn,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16) }
+        )
+
+        secondaryRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+        }
+        secondaryLeftBtn = TextView(this).apply {
+            textSize = 13f
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            background = roundedDrawable(density, COLOR_BG_CARD, radiusDp = 22f)
+            isClickable = true
+            isFocusable = true
+        }
+        secondaryRightBtn = TextView(this).apply {
+            visibility = View.GONE
+            textSize = 13f
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            background = roundedDrawable(density, COLOR_BG_CARD, radiusDp = 22f)
+            isClickable = true
+            isFocusable = true
+        }
+        secondaryRow.addView(
+            secondaryLeftBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        secondaryRow.addView(
+            secondaryRightBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(10)
+            }
+        )
+        heroSection.addView(
+            secondaryRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        )
+
+        mainColumn.addView(
+            heroSection,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        // Spacer pushes collapsed 1-line bottom sheet bar to bottom of screen
+        sheetSpacer = View(this)
+        mainColumn.addView(
+            sheetSpacer,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+
+        // Lower One UI Dark Bottom Sheet (#101012)
+        sheetContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = topRoundedDrawable(density, COLOR_BG_SHEET, topRadiusDp = 26f)
+            setPadding(0, dp(4), 0, 0)
+        }
+        initialSheetLeft = sheetContainer.paddingLeft
+        initialSheetTop = sheetContainer.paddingTop
+        initialSheetRight = sheetContainer.paddingRight
+        initialSheetBottom = sheetContainer.paddingBottom
+
+        // Tap-to-toggle 1-line summary header (replaces non-draggable fake handle bar)
+        val sheetHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                sheetCollapsed = !sheetCollapsed
+                applySheetCollapsedState()
+                updateSummaries()
+            }
+        }
+        val sheetHeaderTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        sheetTitleView = TextView(this).apply {
+            text = "공공 Wi-Fi 자동 연결 대기"
+            textSize = 16f
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTypeface(null, Typeface.BOLD)
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        sheetMetaView = TextView(this).apply {
+            text = "목록을 불러오고 있어요"
+            textSize = 13f
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+        }
+        sheetHeaderTextCol.addView(sheetTitleView)
+        sheetHeaderTextCol.addView(
+            sheetMetaView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2) }
+        )
+        sheetChevronView = TextView(this).apply {
+            text = "▾"
+            textSize = 18f
+            setTextColor(COLOR_TEXT_SECONDARY)
+            gravity = Gravity.CENTER
+            minimumWidth = dp(32)
+            minimumHeight = dp(32)
+        }
+        sheetHeader.addView(
+            sheetHeaderTextCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        )
+        sheetHeader.addView(sheetChevronView)
+        sheetContainer.addView(sheetHeader)
+
+        sheetScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            clipToPadding = false
+            visibility = View.GONE
+        }
+        val sheetBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), 0, dp(16), dp(24))
+        }
+
+        // Open Wi-Fi inclusion toggle card (#17171A, 22dp)
+        val openRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = roundedDrawable(density, COLOR_BG_CARD, radiusDp = 22f)
+        }
+        val openTextCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        openTextCol.addView(TextView(this).apply {
+            text = "비밀번호 없는 Wi-Fi 포함"
+            textSize = 16f
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTypeface(null, Typeface.BOLD)
+        })
+        openTextCol.addView(
+            TextView(this).apply {
+                text = "끄면 비밀번호·보안 인증 Wi-Fi만 바로 연결해요"
+                textSize = 13f
+                setTextColor(COLOR_TEXT_SECONDARY)
+            },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        )
+        openRow.addView(
+            openTextCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(12)
+            }
+        )
+        sheetOpenSwitch = Switch(this).apply {
+            styleOneUiSwitch(this)
+            isChecked = !excludeOpenWifi
+            setOnCheckedChangeListener { btn, includeOpen ->
+                if (suppressSheetSwitchEvent) return@setOnCheckedChangeListener
+                btn.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                excludeOpenWifi = !includeOpen
+                persistOptOutState()
+                updateSummaries()
+                renderProfileCards()
+                runBackgroundAutoArm(showToast = true, requestPermissionIfMissing = includeOpen)
+            }
+        }
+        openRow.addView(sheetOpenSwitch)
+        sheetBody.addView(
+            openRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        )
+
+        // Reset manual exclusions button (visible ONLY when manualExcludedCount > 0)
+        sheetResetBtn = TextView(this).apply {
+            text = "제외 설정 초기화"
+            textSize = 14f
+            setTextColor(COLOR_ACCENT_BLUE)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(48)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = roundedDrawable(
+                density,
+                tintedFill(COLOR_ACCENT_BLUE, 0x22),
+                radiusDp = 22f
+            )
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                resetAllExclusions()
+            }
+        }
+        sheetBody.addView(
+            sheetResetBtn,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        )
+
+        // Category filter chips
+        val filterScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            clipToPadding = false
+        }
+        filterRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        filterScroll.addView(filterRow)
+        sheetBody.addView(
+            filterScroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(2)
+                bottomMargin = dp(12)
+            }
+        )
+
+        // Verified ready profile list
+        profileListContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        sheetBody.addView(
+            profileListContainer,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        sheetScroll.addView(sheetBody)
+        sheetContainer.addView(
+            sheetScroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+
+        mainColumn.addView(
+            sheetContainer,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        rootContainer.addView(
+            mainColumn,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        applySheetCollapsedState()
+        // Apply safe fallback immediately so frame 0 has 0px status bar overlap.
+        applyResolvedInsets(resolveStatusBarHeightFallbackPx(), 0)
+        renderDynamicFilterChips()
+    }
+
+    private fun applySheetCollapsedState() {
+        sheetScroll.visibility = if (sheetCollapsed) View.GONE else View.VISIBLE
+        sheetMetaView.visibility = if (sheetCollapsed) View.GONE else View.VISIBLE
+        sheetChevronView.text = if (sheetCollapsed) "▾" else "▴"
+        sheetSpacer.visibility = if (sheetCollapsed) View.VISIBLE else View.GONE
+        sheetContainer.layoutParams = if (sheetCollapsed) {
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        } else {
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+    }
+
+    private fun styleOneUiSwitch(sw: Switch) {
+        val trackW = dp(48)
+        val trackH = dp(28)
+        val thumbInner = dp(22)
+        val thumbInset = dp(3)
+
+        val trackOn = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = trackH / 2f
+            setColor(COLOR_ACCENT_BLUE)
+            setSize(trackW, trackH)
+        }
+        val trackOff = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = trackH / 2f
+            setColor(COLOR_DIVIDER_CHIP)
+            setSize(trackW, trackH)
+        }
+        val trackStateList = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_checked), trackOn)
+            addState(intArrayOf(), trackOff)
+        }
+
+        val thumbOnCircle = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(COLOR_TEXT_PRIMARY)
+            setSize(thumbInner, thumbInner)
+        }
+        val thumbOffCircle = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(COLOR_TEXT_SECONDARY)
+            setSize(thumbInner, thumbInner)
+        }
+        val thumbStateList = StateListDrawable().apply {
+            addState(
+                intArrayOf(android.R.attr.state_checked),
+                InsetDrawable(thumbOnCircle, thumbInset)
+            )
+            addState(
+                intArrayOf(),
+                InsetDrawable(thumbOffCircle, thumbInset)
+            )
+        }
+
+        sw.trackDrawable = trackStateList
+        sw.thumbDrawable = thumbStateList
+        sw.thumbTintList = null
+        sw.trackTintList = null
+        sw.showText = false
+        sw.minimumHeight = dp(48)
+        sw.minWidth = dp(52)
+        sw.isSaveEnabled = false
+    }
+
+    private fun roundedDrawable(
+        density: Float,
+        fillColor: Int,
+        radiusDp: Float = 22f,
+        strokeColor: Int = Color.TRANSPARENT,
+        strokeWidthDp: Float = 0f
+    ): GradientDrawable = GradientDrawable().apply {
+        setColor(fillColor)
+        cornerRadius = radiusDp * density
+        if (strokeWidthDp > 0f && strokeColor != Color.TRANSPARENT) {
+            setStroke((strokeWidthDp * density).toInt().coerceAtLeast(1), strokeColor)
+        }
+    }
+
+    private fun topRoundedDrawable(
+        density: Float,
+        fillColor: Int,
+        topRadiusDp: Float = 26f
+    ): GradientDrawable = GradientDrawable().apply {
+        setColor(fillColor)
+        val r = topRadiusDp * density
+        cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+    }
+
+    private fun pillDrawable(
+        density: Float,
+        fillColor: Int,
+        strokeColor: Int = Color.TRANSPARENT
+    ): GradientDrawable = GradientDrawable().apply {
+        setColor(fillColor)
+        cornerRadius = 999f * density
+        if (strokeColor != Color.TRANSPARENT) {
+            setStroke((1f * density).toInt().coerceAtLeast(1), strokeColor)
+        }
+    }
+
+    private fun tintedFill(accent: Int, alpha: Int): Int {
+        return (accent and 0x00FFFFFF) or ((alpha and 0xFF) shl 24)
+    }
+
+    private fun syncSheetSwitchState() {
+        suppressSheetSwitchEvent = true
+        sheetOpenSwitch.isChecked = !excludeOpenWifi
+        suppressSheetSwitchEvent = false
+    }
+
+    private fun needsDomainInput(p: Profile, domains: Map<String, String>): Boolean {
+        val effectiveDomain = domains[p.id]?.takeIf { it.isNotBlank() } ?: p.domainSuffix
+        return p.authType == "EAP_PEAP" && p.tier == 3 && effectiveDomain.isNullOrBlank()
+    }
+
+    private fun isUnverifiedDefaultOff(p: Profile): Boolean {
+        return p.id == SEVEN_WIFI_PROFILE_ID && excludedIds.contains(p.id)
+    }
+
+    /**
+     * Single source of truth for all counts and list buckets.
+     * Invariant: activeReadyCount + manualExcludedCount + reviewProfiles.size == totalCount.
+     */
+    private fun computeProfileBuckets(
+        domains: Map<String, String> = localDomainsMap()
+    ): ProfileBuckets {
+        val main = ArrayList<Profile>(profiles.size)
+        val review = ArrayList<Profile>()
+        var activeReady = 0
+        var manualExcluded = 0
+
+        for (p in profiles) {
+            if (needsDomainInput(p, domains) || isUnverifiedDefaultOff(p)) {
+                review.add(p)
+            } else {
+                main.add(p)
+                val isExcluded = excludedIds.contains(p.id) || (excludeOpenWifi && p.authType == "OPEN")
+                if (isExcluded) {
+                    manualExcluded++
+                } else {
+                    activeReady++
+                }
+            }
+        }
+
+        return ProfileBuckets(
+            totalCount = profiles.size,
+            mainProfiles = main,
+            reviewProfiles = review,
+            activeReadyCount = activeReady,
+            manualExcludedCount = manualExcluded
+        )
+    }
+
+    private fun optOutCandidateIds(): Set<String> {
+        val out = LinkedHashSet<String>()
+        for (p in profiles) {
+            if (excludedIds.contains(p.id)) continue
+            if (excludeOpenWifi && p.authType == "OPEN") continue
+            out.add(p.id)
+        }
+        return out
+    }
+
+    private fun effectiveSelectedIds(): Set<String> {
+        return if (autoArmEnabled) optOutCandidateIds() else emptySet()
+    }
+
+    private fun persistOptOutState() {
+        uiPrefs.edit()
+            .putBoolean(KEY_AUTO_ARM_ENABLED, autoArmEnabled)
+            .putBoolean(KEY_EXCLUDE_OPEN_WIFI, excludeOpenWifi)
+            .putStringSet(KEY_EXCLUDED_IDS, excludedIds.toSet())
+            .apply()
+        selectionPrefs.edit()
+            .putStringSet("selected", effectiveSelectedIds())
+            .apply()
+    }
+
+    private fun resetAllExclusions() {
+        val keepSevenOff = excludedIds.contains(SEVEN_WIFI_PROFILE_ID)
+        excludedIds.clear()
+        if (keepSevenOff) {
+            excludedIds.add(SEVEN_WIFI_PROFILE_ID)
+        }
+        excludeOpenWifi = false
+        syncSheetSwitchState()
+        persistOptOutState()
+        updateSummaries()
+        renderProfileCards()
+        runBackgroundAutoArm(showToast = true, requestPermissionIfMissing = true)
+    }
+
+    private fun scheduleBackgroundAutoArm(showToast: Boolean, requestPermissionIfMissing: Boolean) {
+        debouncedAutoArmTask?.let { uiHandler.removeCallbacks(it) }
+        val task = Runnable {
+            runBackgroundAutoArm(showToast = showToast, requestPermissionIfMissing = requestPermissionIfMissing)
+        }
+        debouncedAutoArmTask = task
+        uiHandler.postDelayed(task, if (showToast) 80L else 300L)
+    }
+
+    private fun runBackgroundAutoArm(showToast: Boolean, requestPermissionIfMissing: Boolean) {
+        if (profiles.isEmpty()) return
+        persistOptOutState()
+
+        if (!autoArmEnabled) {
+            controller.disarmAllSuggestions {
+                if (showToast) toast("자동 연결을 일시 중지했어요.")
+            }
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= 33 && !controller.hasNearbyPermission()) {
+            if (requestPermissionIfMissing) {
+                pendingAutoArmAfterPermission = true
+                requestPermissions(arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES), REQ_NEARBY_WIFI)
+            }
+            return
+        }
+
+        controller.syncBackgroundAutoArm(profiles, effectiveSelectedIds(), localDomainsMap()) { res ->
+            updateSummaries()
+            if (showToast) {
+                when {
+                    res.errorMessage != null -> toast("자동 연결 등록 오류: ${res.errorMessage}")
+                    res.osLedger.count > 0 -> toast("바로 연결 ${res.osLedger.count}곳이 준비됐어요.")
+                    res.skippedEapDomainCount > 0 ->
+                        toast("바로 연결 가능한 항목이 없어요. 보안 주소 입력이 필요해요.")
+                    else -> toast("켜져 있는 Wi-Fi가 없어요. 목록을 확인해 주세요.")
+                }
+            }
+        }
+    }
+
+    private fun onPrimaryActionTapped() {
+        val snap = lastSnapshot ?: controller.currentSnapshot()
+
+        if (snap.isConnected && snap.isCaptivePortal) {
+            launchCaptivePortalOneTap()
+            return
+        }
+
+        if (snap.isConnected) {
+            performDisconnectFlow()
+            return
+        }
+
+        if (!snap.wifiEnabled) {
+            toast("Wi-Fi가 꺼져 있어요. 인터넷 패널에서 켜 주세요.")
+            openInternetDisconnectPanel()
+            return
+        }
+
+        if (!autoArmEnabled) {
+            autoArmEnabled = true
+            persistOptOutState()
+            if (Build.VERSION.SDK_INT >= 33 && !controller.hasNearbyPermission()) {
+                pendingConnectAfterPermission = true
+                requestPermissions(arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES), REQ_NEARBY_WIFI)
+                return
+            }
+            triggerConnect()
+            return
+        }
+
+        if (snap.osSuggestionCount > 0) {
+            autoArmEnabled = false
+            persistOptOutState()
+            controller.disarmAllSuggestions {
+                toast("자동 연결을 일시 중지했어요.")
+            }
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= 33 && !controller.hasNearbyPermission()) {
+            pendingConnectAfterPermission = true
+            requestPermissions(arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES), REQ_NEARBY_WIFI)
+            return
+        }
+        triggerConnect()
+    }
+
+    private fun launchCaptivePortalOneTap() {
+        controller.resolveCaptivePortalLaunch { plan ->
+            when (plan) {
+                is WifiConnectionController.PortalLaunchPlan.OpenDirectUrl -> {
+                    openUrlInBrowser(plan.url)
+                }
+                is WifiConnectionController.PortalLaunchPlan.OpenSystemWifiSignIn -> {
+                    toast("상단의 '네트워크에 로그인'을 누르면 Wi-Fi 인증 창이 열려요.")
+                    runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                        .onFailure { openInternetDisconnectPanel() }
+                }
+                is WifiConnectionController.PortalLaunchPlan.NotNeeded -> {
+                    controller.refreshNow()
+                }
+            }
+        }
+    }
+
+    private fun openUrlInBrowser(url: String) {
+        val opened = runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!opened) {
+            toast("Wi-Fi 설정에서 '네트워크에 로그인'을 눌러 주세요.")
+            runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+        }
+    }
+
+    private fun performDisconnectFlow() {
+        controller.disconnectOneTap { result ->
+            when (result) {
+                is WifiConnectionController.DisconnectResult.Disconnected -> {
+                    if (result.disarmedOs) {
+                        autoArmEnabled = false
+                        persistOptOutState()
+                        updateSummaries()
+                        controller.refreshNow()
+                        toast("연결을 끊고 자동 연결을 일시 중지했어요.")
+                    } else {
+                        toast("Wi-Fi 연결을 끊었어요.")
+                    }
+                }
+                is WifiConnectionController.DisconnectResult.RequiresSystemPanel -> {
+                    openInternetDisconnectPanel()
+                }
+                is WifiConnectionController.DisconnectResult.Error -> {
+                    toast("연결 끊기 실패: ${result.message}")
+                }
+            }
+        }
+    }
+
+    private fun triggerConnect() {
+        val activeIds = effectiveSelectedIds()
+        if (activeIds.isEmpty()) {
+            toast("켜져 있는 공공 Wi-Fi가 없어요. 아래 목록에서 켜 주세요.")
+            return
+        }
+        controller.connectSelected(profiles, activeIds, localDomainsMap()) { result ->
+            when (result) {
+                is WifiConnectionController.ConnectResult.Synced -> {
+                    toast("바로 연결 ${result.osLedgerCount}곳이 켜졌어요.")
+                }
+                is WifiConnectionController.ConnectResult.NoSelection -> {
+                    toast("켜져 있는 공공 Wi-Fi가 없어요.")
+                }
+                is WifiConnectionController.ConnectResult.NeedsEapDomain -> {
+                    toast("${result.profile.ssid}: 보안 주소 입력이 필요해요.")
+                    showDomainInputDialog(result.profile)
+                }
+                is WifiConnectionController.ConnectResult.Error -> {
+                    toast(result.message)
+                }
+            }
+        }
+    }
+
+    private fun findConnectedManagedProfile(snap: WifiConnectionController.LiveWifiSnapshot): Profile? {
+        val norm = SkinMatchResolver.normalizeSsid(snap.displaySsid) ?: return null
+        return profiles.firstOrNull { p -> SkinMatchResolver.normalizeSsid(p.ssid) == norm }
+    }
+
+    private fun excludeCurrentManagedWifi(snap: WifiConnectionController.LiveWifiSnapshot) {
+        val ssid = snap.displaySsid ?: return
+        val matchedProfile = findConnectedManagedProfile(snap)
+        val activeTest = controller.activeTempTestSsid()
+
+        if (matchedProfile != null) {
+            excludedIds.add(matchedProfile.id)
+            persistOptOutState()
+            updateSummaries()
+            renderProfileCards()
+            controller.syncBackgroundAutoArm(profiles, effectiveSelectedIds(), localDomainsMap()) { res ->
+                toast("'${matchedProfile.ssid}' 자동 연결을 제외했어요 (나머지 ${res.osLedger.count}곳 유지)")
+            }
+        } else if (activeTest != null && activeTest.equals(ssid, ignoreCase = true)) {
+            controller.removeTempTestSuggestion(
+                profiles = profiles,
+                selectedIds = effectiveSelectedIds(),
+                localDomains = localDomainsMap(),
+                masterEnabled = autoArmEnabled
+            ) { ledger ->
+                toast("임시 시험 Wi-Fi '$activeTest'을 껐어요 (대기 ${ledger.count}곳).")
+            }
+        }
+    }
+
+    private fun applyLiveSnapshot(snap: WifiConnectionController.LiveWifiSnapshot) {
+        lastSnapshot = snap
+        val density = resources.displayMetrics.density
+        val pausedVisual = !autoArmEnabled && !snap.isConnected
+        val isPortal = snap.isConnected && snap.isCaptivePortal
+        val buckets = computeProfileBuckets()
+
+        val badgeAccent = when {
+            isPortal -> COLOR_WARN_AMBER
+            snap.visualState == ConnectionVisualState.SECURE_CONNECTED -> COLOR_STATUS_GREEN
+            snap.visualState == ConnectionVisualState.OPEN_WARNING -> COLOR_WARN_AMBER
+            !snap.wifiEnabled || pausedVisual -> COLOR_TEXT_SECONDARY
+            else -> COLOR_ACCENT_BLUE
+        }
+        val dotColor = when {
+            isPortal -> COLOR_WARN_AMBER
+            snap.visualState == ConnectionVisualState.SECURE_CONNECTED -> COLOR_STATUS_GREEN
+            snap.visualState == ConnectionVisualState.OPEN_WARNING -> COLOR_WARN_AMBER
+            !snap.wifiEnabled || pausedVisual -> COLOR_TEXT_CAPTION
+            else -> COLOR_ACCENT_BLUE
+        }
+
+        (statusDotView.background as? GradientDrawable)?.setColor(dotColor)
+        statusBadgePill.background = pillDrawable(density, tintedFill(badgeAccent, 0x24))
+        statusBadgeText.setTextColor(badgeAccent)
+
+        if (isPortal) {
+            val ssidLabel = snap.displaySsid ?: "공공 Wi-Fi"
+            val sig = WifiConnectionController.signalLabel(snap.rssiDbm)
+            statusBadgeText.text = "웹 로그인 필요"
+            heroTitleView.text = ssidLabel
+            heroSubView.text = snap.statusHint
+                ?: listOfNotNull("웹 로그인 후 인터넷을 사용할 수 있어요", sig.takeIf { it.isNotBlank() })
+                    .joinToString(" · ")
+            primaryActionBtn.text = "웹 로그인 페이지 열기"
+            stylePrimaryButton(density, mode = PRIMARY_PORTAL)
+        } else {
+            when (snap.visualState) {
+                ConnectionVisualState.IDLE -> {
+                    val readyCount = if (profiles.isNotEmpty()) buckets.activeReadyCount else snap.osSuggestionCount
+                    statusBadgeText.text = when {
+                        !snap.wifiEnabled -> "Wi-Fi 꺼짐"
+                        !autoArmEnabled -> "자동 연결 일시 중지"
+                        snap.osSuggestionCount > 0 || readyCount > 0 -> "바로 연결 대기 중"
+                        else -> "자동 연결 준비"
+                    }
+                    heroTitleView.text = when {
+                        !snap.wifiEnabled -> "Wi-Fi가 꺼져 있어요"
+                        !autoArmEnabled -> "자동 연결 일시 중지"
+                        readyCount > 0 -> "공공 Wi-Fi ${readyCount}곳 대기"
+                        else -> "자동 연결을 켜 보세요"
+                    }
+                    heroSubView.text = snap.statusHint ?: when {
+                        !snap.wifiEnabled -> "Wi-Fi를 켜면 근처 공공 Wi-Fi에 바로 연결돼요"
+                        !autoArmEnabled -> "아래 버튼을 눌러 자동 연결을 다시 켜세요"
+                        readyCount > 0 -> "앱을 닫아도 근처에 가면 알아서 연결돼요"
+                        else -> "아래 버튼을 눌러 자동 연결을 시작하세요"
+                    }
+                    val isPrimaryEmphasis = !autoArmEnabled || (snap.wifiEnabled && snap.osSuggestionCount == 0)
+                    primaryActionBtn.text = when {
+                        !snap.wifiEnabled -> "Wi-Fi 켜기"
+                        !autoArmEnabled -> "자동 연결 다시 켜기"
+                        snap.osSuggestionCount > 0 -> "자동 연결 일시 중지"
+                        else -> "자동 연결 켜기"
+                    }
+                    stylePrimaryButton(density, mode = if (isPrimaryEmphasis) PRIMARY_BLUE else PRIMARY_NEUTRAL)
+                }
+                ConnectionVisualState.SCANNING -> {
+                    statusBadgeText.text = "주변 Wi-Fi 찾는 중"
+                    heroTitleView.text = "자동 연결 준비 중"
+                    heroSubView.text = snap.statusHint ?: "대기 목록을 확인하고 있어요"
+                    primaryActionBtn.text = "자동 연결 일시 중지"
+                    stylePrimaryButton(density, mode = PRIMARY_NEUTRAL)
+                }
+                ConnectionVisualState.SECURE_CONNECTED -> {
+                    val ssidLabel = snap.displaySsid ?: "보안 Wi-Fi"
+                    val sec = WifiConnectionController.securityLabel(snap.securityType)
+                    val sig = WifiConnectionController.signalLabel(snap.rssiDbm)
+                    statusBadgeText.text = "연결됨"
+                    heroTitleView.text = ssidLabel
+                    heroSubView.text = snap.statusHint
+                        ?: listOfNotNull(sec, sig.takeIf { it.isNotBlank() }).joinToString(" · ")
+                    primaryActionBtn.text = "연결 끊기"
+                    stylePrimaryButton(density, mode = PRIMARY_NEUTRAL)
+                }
+                ConnectionVisualState.OPEN_WARNING -> {
+                    val ssidLabel = snap.displaySsid ?: "비밀번호 없는 Wi-Fi"
+                    val sig = WifiConnectionController.signalLabel(snap.rssiDbm)
+                    statusBadgeText.text = "비밀번호 없음 · 주의"
+                    heroTitleView.text = ssidLabel
+                    heroSubView.text = snap.statusHint
+                        ?: listOfNotNull("비밀번호 없음 · 민감 정보 주의", sig.takeIf { it.isNotBlank() })
+                            .joinToString(" · ")
+                    primaryActionBtn.text = "연결 끊기"
+                    stylePrimaryButton(density, mode = PRIMARY_NEUTRAL)
+                }
+            }
+        }
+
+        val connectedManaged = if (snap.isConnected && snap.isManagedSuggestionActive) {
+            findConnectedManagedProfile(snap)
+        } else null
+        val connectedIsTemp = snap.isConnected && snap.isManagedSuggestionActive &&
+            snap.displaySsid != null &&
+            controller.activeTempTestSsid()?.equals(snap.displaySsid, ignoreCase = true) == true
+        val canExcludeCurrent = connectedManaged != null || connectedIsTemp
+
+        when {
+            isPortal -> {
+                secondaryRow.visibility = View.VISIBLE
+                secondaryLeftBtn.visibility = View.VISIBLE
+                secondaryLeftBtn.text = "연결 끊기"
+                secondaryLeftBtn.setTextColor(COLOR_TEXT_PRIMARY)
+                secondaryLeftBtn.background = roundedDrawable(density, COLOR_BG_CARD, 22f)
+                secondaryLeftBtn.setOnClickListener {
+                    it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    performDisconnectFlow()
+                }
+
+                secondaryRightBtn.visibility = View.VISIBLE
+                if (canExcludeCurrent) {
+                    secondaryRightBtn.text = "자동 연결 제외"
+                    secondaryRightBtn.setTextColor(COLOR_WARN_AMBER)
+                    secondaryRightBtn.background = roundedDrawable(
+                        density, tintedFill(COLOR_WARN_AMBER, 0x24), 22f
+                    )
+                    secondaryRightBtn.setOnClickListener {
+                        it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                        excludeCurrentManagedWifi(snap)
+                    }
+                } else {
+                    secondaryRightBtn.text = "브라우저 직접 열기"
+                    secondaryRightBtn.setTextColor(COLOR_ACCENT_BLUE)
+                    secondaryRightBtn.background = roundedDrawable(
+                        density, tintedFill(COLOR_ACCENT_BLUE, 0x22), 22f
+                    )
+                    secondaryRightBtn.setOnClickListener {
+                        it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                        openUrlInBrowser(WifiConnectionController.PORTAL_TRIGGER_URL)
+                    }
+                }
+            }
+            Build.VERSION.SDK_INT >= 33 && !controller.hasNearbyPermission() -> {
+                showSingleSecondary(
+                    label = "근처 Wi-Fi 권한 허용하기",
+                    textColor = COLOR_ACCENT_BLUE,
+                    fillColor = tintedFill(COLOR_ACCENT_BLUE, 0x22)
+                ) {
+                    pendingAutoArmAfterPermission = true
+                    requestPermissions(arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES), REQ_NEARBY_WIFI)
+                }
+            }
+            canExcludeCurrent -> {
+                showSingleSecondary(
+                    label = "이 Wi-Fi 자동 연결 제외 (${snap.displaySsid})",
+                    textColor = COLOR_WARN_AMBER,
+                    fillColor = tintedFill(COLOR_WARN_AMBER, 0x24)
+                ) {
+                    excludeCurrentManagedWifi(snap)
+                }
+            }
+            snap.ssidMasked && !controller.hasLocationPermission() -> {
+                showSingleSecondary(
+                    label = "위치 권한 허용해 Wi-Fi 이름 표시",
+                    textColor = COLOR_TEXT_SECONDARY,
+                    fillColor = COLOR_BG_CARD
+                ) {
+                    requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), REQ_LOCATION)
+                }
+            }
+            else -> {
+                secondaryRow.visibility = View.GONE
+                secondaryLeftBtn.setOnClickListener(null)
+                secondaryRightBtn.setOnClickListener(null)
+            }
+        }
+
+        updateSummaries()
+    }
+
+    private fun showSingleSecondary(label: String, textColor: Int, fillColor: Int, onClick: () -> Unit) {
+        val density = resources.displayMetrics.density
+        secondaryRow.visibility = View.VISIBLE
+        secondaryRightBtn.visibility = View.GONE
+        secondaryRightBtn.setOnClickListener(null)
+
+        secondaryLeftBtn.visibility = View.VISIBLE
+        secondaryLeftBtn.text = label
+        secondaryLeftBtn.setTextColor(textColor)
+        secondaryLeftBtn.background = roundedDrawable(density, fillColor, 22f)
+        secondaryLeftBtn.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+            onClick()
+        }
+    }
+
+    private fun stylePrimaryButton(density: Float, mode: Int) {
+        when (mode) {
+            PRIMARY_PORTAL -> {
+                primaryActionBtn.setTextColor(COLOR_BG_ROOT)
+                primaryActionBtn.background = roundedDrawable(density, COLOR_WARN_AMBER, radiusDp = 22f)
+            }
+            PRIMARY_BLUE -> {
+                primaryActionBtn.setTextColor(COLOR_TEXT_PRIMARY)
+                primaryActionBtn.background = roundedDrawable(density, COLOR_ACCENT_BLUE, radiusDp = 22f)
+            }
+            else -> {
+                primaryActionBtn.setTextColor(COLOR_TEXT_PRIMARY)
+                primaryActionBtn.background = roundedDrawable(
+                    density,
+                    COLOR_BG_CARD,
+                    radiusDp = 22f,
+                    strokeColor = COLOR_DIVIDER_CHIP,
+                    strokeWidthDp = 1f
+                )
+            }
+        }
+    }
+
+    private fun updateSummaries(buckets: ProfileBuckets = computeProfileBuckets()) {
+        if (profiles.isEmpty()) {
+            sheetTitleView.text = "공공 Wi-Fi 자동 연결 대기"
+            sheetMetaView.text = "목록을 불러오고 있어요"
+            sheetResetBtn.visibility = View.GONE
+            return
+        }
+
+        val readyTotal = buckets.mainProfiles.size
+        sheetTitleView.text = when {
+            !autoArmEnabled && sheetCollapsed -> "자동 연결 일시 정지됨 · 눌러서 다시 켜기"
+            !autoArmEnabled -> "자동 연결 일시 정지됨 (${buckets.activeReadyCount}/$readyTotal)"
+            sheetCollapsed -> "공공 Wi-Fi ${buckets.activeReadyCount}곳 자동 연결 대기"
+            else -> "공공 Wi-Fi (${buckets.activeReadyCount}/$readyTotal)"
+        }
+        sheetMetaView.text = when {
+            !autoArmEnabled && buckets.manualExcludedCount == 0 ->
+                "일시 정지 · 대기 ${buckets.activeReadyCount}곳"
+            !autoArmEnabled ->
+                "일시 정지 · 대기 ${buckets.activeReadyCount}곳 · 제외 ${buckets.manualExcludedCount}곳"
+            buckets.manualExcludedCount == 0 ->
+                "바로 연결 ${buckets.activeReadyCount}곳"
+            else ->
+                "바로 연결 ${buckets.activeReadyCount}곳 · 제외 ${buckets.manualExcludedCount}곳"
+        }
+
+        sheetResetBtn.visibility = if (buckets.manualExcludedCount > 0) View.VISIBLE else View.GONE
+    }
+
+    private fun buildDynamicFilterPairs(): List<Pair<String, String>> {
+        val out = mutableListOf(
+            FILTER_ALL to "전체",
+            FILTER_SECURE to "보안",
+            FILTER_OPEN to "개방"
+        )
+        val seenCats = LinkedHashSet<String>()
+        for (p in computeProfileBuckets().mainProfiles) {
+            val cat = p.category.trim().lowercase()
+            if (cat.isNotEmpty()) seenCats.add(cat)
+        }
+        for (cat in seenCats) {
+            val label = categoryGroupLabel(cat)
+            val key = "cat:$label"
+            if (out.none { it.first == key }) {
+                out.add(key to label)
+            }
+        }
+        return out
+    }
+
+    private fun categoryGroupLabel(rawCategory: String): String = when (rawCategory.trim().lowercase()) {
+        "transit" -> "교통"
+        "public", "municipal" -> "공공"
+        "brand", "cafe" -> "매장"
+        "airport" -> "공항"
+        "medical", "campus" -> "병원 · 학교"
+        else -> rawCategory.trim().lowercase()
+    }
+
+    private fun matchesActiveFilter(p: Profile): Boolean {
+        return when {
+            activeFilterKey == FILTER_ALL -> true
+            activeFilterKey == FILTER_SECURE -> p.authType != "OPEN"
+            activeFilterKey == FILTER_OPEN -> p.authType == "OPEN"
+            activeFilterKey.startsWith("cat:") -> {
+                val targetLabel = activeFilterKey.removePrefix("cat:")
+                categoryGroupLabel(p.category) == targetLabel
+            }
+            else -> true
+        }
+    }
+
+    private fun sortProfilesForDisplay(list: List<Profile>, domains: Map<String, String>): List<Profile> {
+        return list.sortedWith(
+            compareByDescending<Profile> { p ->
+                val norm = SkinMatchResolver.normalizeSsid(p.ssid)
+                if (norm != null && nearbySignals.containsKey(norm)) 1 else 0
+            }.thenBy { p ->
+                val isOff = excludedIds.contains(p.id) ||
+                    (excludeOpenWifi && p.authType == "OPEN") ||
+                    needsDomainInput(p, domains)
+                if (isOff) 1 else 0
+            }.thenBy { it.tier }
+        )
+    }
+
+    private fun renderDynamicFilterChips() {
+        val density = resources.displayMetrics.density
+        filterRow.removeAllViews()
+        val pairs = buildDynamicFilterPairs()
+        if (pairs.none { it.first == activeFilterKey }) {
+            activeFilterKey = FILTER_ALL
+        }
+        for ((key, label) in pairs) {
+            val active = key == activeFilterKey
+            val chip = TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(if (active) COLOR_TEXT_PRIMARY else COLOR_TEXT_SECONDARY)
+                minimumHeight = dp(48)
+                gravity = Gravity.CENTER
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+                background = pillDrawable(
+                    density = density,
+                    fillColor = if (active) COLOR_ACCENT_BLUE else COLOR_DIVIDER_CHIP
+                )
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    activeFilterKey = key
+                    renderDynamicFilterChips()
+                    renderProfileCards()
+                }
+            }
+            filterRow.addView(
+                chip,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(8) }
+            )
+        }
+    }
+
+    private fun renderProfileCards() {
+        val density = resources.displayMetrics.density
+        val domains = localDomainsMap()
+        val buckets = computeProfileBuckets(domains)
+        updateSummaries(buckets)
+
+        profileListContainer.removeAllViews()
+
+        val filteredMain = sortProfilesForDisplay(
+            buckets.mainProfiles.filter { matchesActiveFilter(it) },
+            domains
+        )
+
+        if (filteredMain.isEmpty()) {
+            val empty = TextView(this).apply {
+                text = "표시할 Wi-Fi가 없어요."
+                textSize = 14f
+                setTextColor(COLOR_TEXT_CAPTION)
+                setPadding(0, dp(28), 0, dp(28))
+                gravity = Gravity.CENTER
+            }
+            profileListContainer.addView(empty)
+            requestInsetsSync()
+            return
+        }
+
+        for (p in filteredMain) {
+            profileListContainer.addView(
+                buildProfileCard(p, domains, density),
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            )
+        }
+
+        requestInsetsSync()
+    }
+
+    private fun buildProfileCard(
+        p: Profile,
+        domains: Map<String, String>,
+        density: Float
+    ): LinearLayout {
+        val blockedByOpenToggle = excludeOpenWifi && p.authType == "OPEN"
+        val normSsid = SkinMatchResolver.normalizeSsid(p.ssid)
+        val rssi = normSsid?.let { nearbySignals[it] }
+        val localDomain = domains[p.id] ?: p.domainSuffix
+        val needsDomain = needsDomainInput(p, domains)
+        val unverifiedOff = isUnverifiedDefaultOff(p)
+        val isEnabledNow = !excludedIds.contains(p.id) && !blockedByOpenToggle && !needsDomain
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = roundedDrawable(density, COLOR_BG_CARD, radiusDp = 22f)
+        }
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(48)
+        }
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val ssidView = TextView(this).apply {
+            text = p.ssid
+            textSize = 16f
+            setTextColor(if (isEnabledNow) COLOR_TEXT_PRIMARY else COLOR_TEXT_SECONDARY)
+            setTypeface(null, Typeface.BOLD)
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val subText = if (p.provider.isBlank() ||
+            p.displayName.contains(p.provider) ||
+            p.provider.contains(p.displayName)
+        ) {
+            p.displayName
+        } else {
+            "${p.displayName} · ${p.provider}"
+        }
+        val subView = TextView(this).apply {
+            text = subText
+            textSize = 13f
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        titleCol.addView(ssidView)
+        titleCol.addView(
+            subView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(3) }
+        )
+        topRow.addView(
+            titleCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(12)
+            }
+        )
+
+        val sw = Switch(this).apply {
+            styleOneUiSwitch(this)
+            isChecked = isEnabledNow
+            setOnCheckedChangeListener { btn, checked ->
+                btn.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                if (checked && blockedByOpenToggle) {
+                    toast("위 '비밀번호 없는 Wi-Fi 포함'을 먼저 켜 주세요.")
+                    btn.isChecked = false
+                    return@setOnCheckedChangeListener
+                }
+                if (checked && needsDomain) {
+                    btn.isChecked = false
+                    toast("보안 주소를 먼저 입력해 주세요.")
+                    showDomainInputDialog(p) {
+                        updateSummaries()
+                        renderProfileCards()
+                        lastSnapshot?.let { applyLiveSnapshot(it) }
+                    }
+                    return@setOnCheckedChangeListener
+                }
+                if (checked) excludedIds.remove(p.id) else excludedIds.add(p.id)
+                persistOptOutState()
+                updateSummaries()
+                renderProfileCards()
+                lastSnapshot?.let { applyLiveSnapshot(it) }
+                scheduleBackgroundAutoArm(showToast = false, requestPermissionIfMissing = checked)
+            }
+        }
+        topRow.addView(sw)
+        card.addView(topRow)
+
+        // Single calm status badge + optional nearby badge (switch expresses ON/OFF state)
+        val badgeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val (badgeText, badgeColor) = when {
+            needsDomain -> "보안 주소 필요" to COLOR_WARN_AMBER
+            unverifiedOff -> "수동 확인" to COLOR_WARN_AMBER
+            blockedByOpenToggle || excludedIds.contains(p.id) -> "자동 연결 제외" to COLOR_TEXT_CAPTION
+            p.authType == "OPEN" -> "바로 연결 · 비밀번호 없음" to COLOR_TEXT_SECONDARY
+            p.authType == "WPA2_PSK" -> "바로 연결 · 비밀번호 보안" to COLOR_STATUS_GREEN
+            else -> "바로 연결 · 보안 연결" to COLOR_STATUS_GREEN
+        }
+        badgeRow.addView(makeCalmBadge(badgeText, badgeColor))
+
+        if (rssi != null) {
+            badgeRow.addView(
+                makeCalmBadge("근처 있음", COLOR_ACCENT_BLUE),
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(6) }
+            )
+        }
+        card.addView(
+            badgeRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        )
+
+        return card
+    }
+
+    private fun makeCalmBadge(label: String, color: Int): TextView {
+        val density = resources.displayMetrics.density
+        return TextView(this).apply {
+            text = label
+            textSize = 12f
+            setTextColor(color)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = pillDrawable(density, tintedFill(color, 0x22))
+        }
+    }
+
+    private fun openSettingsSheet() {
+        val density = resources.displayMetrics.density
+        val maxDialogH = (resources.displayMetrics.heightPixels * 0.84f).toInt().coerceAtLeast(dp(420))
+
+        val outerWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(density, COLOR_BG_SHEET, radiusDp = 24f)
+        }
+
+        var dialogRef: AlertDialog? = null
+
+        val headerBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            setPadding(dp(16), dp(14), dp(16), dp(10))
+        }
+        val titleView = TextView(this).apply {
+            text = "설정"
+            textSize = 20f
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTypeface(null, Typeface.BOLD)
+        }
+        val closeBtn = TextView(this).apply {
+            text = "닫기"
+            textSize = 13f
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setTypeface(null, Typeface.BOLD)
+            minimumHeight = dp(48)
+            gravity = Gravity.CENTER
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = pillDrawable(density, COLOR_DIVIDER_CHIP)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { dialogRef?.dismiss() }
+        }
+        headerBar.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        headerBar.addView(closeBtn)
+        outerWrap.addView(headerBar)
+
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            clipToPadding = false
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(6), dp(16), bottomInsetPx + dp(28))
+        }
+
+        body.addView(makeSectionLabel("자동 연결"))
+        val basicGroup = makeGroupedCard(density)
+
+        val openRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        val openCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        openCol.addView(TextView(this).apply {
+            text = "비밀번호 없는 Wi-Fi 포함"
+            textSize = 16f
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setTypeface(null, Typeface.BOLD)
+        })
+        openCol.addView(
+            TextView(this).apply {
+                text = "끄면 암호화된 보안 Wi-Fi만 바로 연결해요"
+                textSize = 13f
+                setTextColor(COLOR_TEXT_SECONDARY)
+            },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(3) }
+        )
+        openRow.addView(
+            openCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(10)
+            }
+        )
+        val settingsOpenSwitch = Switch(this).apply {
+            styleOneUiSwitch(this)
+            isChecked = !excludeOpenWifi
+            setOnCheckedChangeListener { btn, includeOpen ->
+                btn.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                excludeOpenWifi = !includeOpen
+                syncSheetSwitchState()
+                persistOptOutState()
+                updateSummaries()
+                renderProfileCards()
+                runBackgroundAutoArm(showToast = true, requestPermissionIfMissing = includeOpen)
+            }
+        }
+        openRow.addView(settingsOpenSwitch)
+        basicGroup.addView(openRow)
+
+        basicGroup.addView(makeDivider())
+        basicGroup.addView(makeListRow("제외 설정 초기화", "자동 연결에서 제외한 Wi-Fi를 다시 켭니다") {
+            resetAllExclusions()
+            dialogRef?.dismiss()
+        })
+        body.addView(
+            basicGroup,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16) }
+        )
+
+        body.addView(makeSectionLabel("목록 및 권한"))
+        val utilGroup = makeGroupedCard(density)
+        utilGroup.addView(makeListRow(
+            "최신 Wi-Fi 목록 다시 받기",
+            "버전 $dbVersion ($dbSource) · 총 ${profiles.size}곳"
+        ) {
+            loadProfiles(forceRemote = true)
+            toast("최신 Wi-Fi 목록을 확인하고 있어요.")
+            dialogRef?.dismiss()
+        })
+        utilGroup.addView(makeDivider())
+        utilGroup.addView(makeListRow(
+            "권한 확인 및 허용",
+            "근처 Wi-Fi 기기 · 위치(이름 표시) 권한 점검"
+        ) {
+            val needed = mutableListOf<String>()
+            if (Build.VERSION.SDK_INT >= 33 && !controller.hasNearbyPermission()) {
+                needed.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+            }
+            if (!controller.hasLocationPermission()) {
+                needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            }
+            if (needed.isEmpty()) {
+                toast("필요한 권한이 모두 허용되어 있어요.")
+            } else {
+                requestPermissions(needed.toTypedArray(), REQ_LOCATION)
+            }
+            dialogRef?.dismiss()
+        })
+        body.addView(
+            utilGroup,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16) }
+        )
+
+        // Moved from home sheet: read-only 3-line Galaxy portal guide card (#17171A)
+        body.addView(makeSectionLabel("연결 안내"))
+        val galaxyGuideCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = roundedDrawable(density, COLOR_BG_CARD, radiusDp = 22f)
+            addView(TextView(this@V1HomeActivity).apply {
+                text = "공공 Wi-Fi 로그인 화면이 안 뜰 때 (Galaxy 설정)"
+                textSize = 14f
+                setTextColor(COLOR_TEXT_PRIMARY)
+                setTypeface(null, Typeface.BOLD)
+            })
+            addView(
+                TextView(this@V1HomeActivity).apply {
+                    text = "1. 지능형 Wi-Fi > '모바일 데이터로 전환' 끄기\n2. 지능형 Wi-Fi > '더 나은 Wi-Fi로 전환' 끄기\n3. 기타 연결 설정 > '개인 DNS' 자동 유지"
+                    textSize = 13f
+                    setTextColor(COLOR_TEXT_SECONDARY)
+                    setLineSpacing(0f, 1.3f)
+                },
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
+            )
+        }
+        body.addView(
+            galaxyGuideCard,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16) }
+        )
+
+        val devGroup = makeGroupedCard(density)
+        var devExpanded = false
+
+        val devBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val devHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(52)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            isClickable = true
+            isFocusable = true
+        }
+        val devTitle = TextView(this).apply {
+            text = "진단 및 테스트 도구"
+            textSize = 15f
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setTypeface(null, Typeface.BOLD)
+        }
+        val devArrow = TextView(this).apply {
+            text = "열기 ▸"
+            textSize = 13f
+            setTextColor(COLOR_TEXT_CAPTION)
+        }
+        devHeaderRow.addView(devTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        devHeaderRow.addView(devArrow)
+        devHeaderRow.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+            devExpanded = !devExpanded
+            devBody.visibility = if (devExpanded) View.VISIBLE else View.GONE
+            devArrow.text = if (devExpanded) "접기 ▾" else "열기 ▸"
+            if (devExpanded) {
+                scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+            }
+        }
+        devGroup.addView(devHeaderRow)
+
+        devBody.addView(makeDivider())
+        devBody.addView(makeListRow("앱 상태 점검", "권한 · 웹 로그인 · 대기 목록을 바로 확인해요") {
+            dialogRef?.dismiss()
+            runAndShowCodeSelfDiagnosis()
+        })
+        devBody.addView(makeDivider())
+        devBody.addView(makeListRow("1분 연결 테스트", "집 공유기나 핫스팟으로 자동 연결을 시험해요") {
+            dialogRef?.dismiss()
+            openTempHotspotTestDialog()
+        })
+        devBody.addView(makeDivider())
+        devBody.addView(makeListRow("고급 검증 화면 열기", "상세 연결 상태 및 로그 확인") {
+            dialogRef?.dismiss()
+            startActivity(Intent(this, MainActivity::class.java))
+        })
+        devGroup.addView(devBody)
+
+        body.addView(
+            devGroup,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        scroll.addView(body)
+        outerWrap.addView(
+            scroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        val dlg = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setView(outerWrap)
+            .create()
+        dialogRef = dlg
+        dlg.show()
+        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dlg.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        outerWrap.post {
+            if (outerWrap.height > maxDialogH) {
+                dlg.window?.setLayout(
+                    (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+                    maxDialogH
+                )
+            }
+        }
+    }
+
+    private fun makeSectionLabel(text: String): TextView {
+        return TextView(this).apply {
+            this.text = text
+            textSize = 13f
+            setTextColor(COLOR_TEXT_CAPTION)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(6), 0, dp(6), dp(8))
+        }
+    }
+
+    private fun makeGroupedCard(density: Float): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(density, COLOR_BG_CARD, radiusDp = 22f)
+        }
+    }
+
+    private fun makeDivider(): View {
+        return View(this).apply {
+            setBackgroundColor(COLOR_DIVIDER_CHIP)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(1).coerceAtLeast(1)
+            ).apply {
+                marginStart = dp(16)
+                marginEnd = dp(16)
+            }
+        }
+    }
+
+    private fun makeListRow(title: String, subtitle: String, onClick: () -> Unit): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            isClickable = true
+            isFocusable = true
+            addView(TextView(this@V1HomeActivity).apply {
+                text = title
+                textSize = 16f
+                setTextColor(COLOR_TEXT_PRIMARY)
+                setTypeface(null, Typeface.BOLD)
+            })
+            addView(
+                TextView(this@V1HomeActivity).apply {
+                    text = subtitle
+                    textSize = 13f
+                    setTextColor(COLOR_TEXT_SECONDARY)
+                },
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(3) }
+            )
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                onClick()
+            }
+        }
+    }
+
+    private fun runAndShowCodeSelfDiagnosis() {
+        toast("자동 연결 상태를 점검하고 있어요...")
+        controller.runQuickSelfDiagnosis(
+            profiles = profiles,
+            selectedIds = effectiveSelectedIds(),
+            localDomains = localDomainsMap(),
+            masterEnabled = autoArmEnabled,
+            excludeOpenWifi = excludeOpenWifi,
+            excludedCount = computeProfileBuckets().manualExcludedCount
+        ) { report ->
+            val buckets = computeProfileBuckets()
+            val excludedText = if (excludedIds.isEmpty()) "none" else excludedIds.sorted().joinToString(",")
+            val portalDetected = lastSnapshot?.isCaptivePortal == true
+            val uiSection = buildString {
+                appendLine("ui_home_visible=${buckets.mainProfiles.size} ui_hidden_unverified=${buckets.reviewProfiles.size}")
+                appendLine("ui_sheet_collapsed=$sheetCollapsed ui_top_inset_px=$topInsetPx ui_galaxy_guide_loc=settings")
+                append("ui_auto_arm_enabled=$autoArmEnabled ui_excluded_ids=$excludedText ui_portal_detected=$portalDetected")
+            }
+            val fullText = report.formattedText.trimEnd() + "\n" + uiSection
+            val tv = TextView(this).apply {
+                text = fullText
+                textSize = 13f
+                setTextColor(COLOR_TEXT_PRIMARY)
+                setPadding(dp(18), dp(14), dp(18), dp(18))
+                setBackgroundColor(COLOR_BG_SHEET)
+                setLineSpacing(0f, 1.35f)
+                setTextIsSelectable(true)
+            }
+            val scroll = ScrollView(this).apply { addView(tv) }
+            AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("앱 상태 점검")
+                .setView(scroll)
+                .setPositiveButton("결과 복사") { _, _ ->
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("KRWiFi Status", fullText))
+                    toast("점검 결과를 복사했어요.")
+                }
+                .setNeutralButton("Wi-Fi 설정 열기") { _, _ ->
+                    runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                }
+                .setNegativeButton("닫기", null)
+                .show()
+        }
+    }
+
+    private fun openTempHotspotTestDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(8))
+        }
+        val guide = TextView(this).apply {
+            text = "집 공유기나 핫스팟 이름과 비밀번호를 임시 등록하면, 직접 입력하지 않아도 근처에 있을 때 자동 연결되는지 1분 만에 시험할 수 있어요.\n(이미 저장된 Wi-Fi는 잠시 저장 삭제 또는 자동 재연결 해제 필요)"
+            textSize = 13f
+            setTextColor(COLOR_TEXT_SECONDARY)
+            setLineSpacing(0f, 1.35f)
+        }
+        val ssidInput = EditText(this).apply {
+            setSingleLine(true)
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setHintTextColor(COLOR_TEXT_CAPTION)
+            hint = "시험할 Wi-Fi 이름"
+            setText(controller.activeTempTestSsid() ?: "Seven_wifi")
+        }
+        val pwInput = EditText(this).apply {
+            setSingleLine(true)
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setHintTextColor(COLOR_TEXT_CAPTION)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            hint = "비밀번호 8자 이상 (없으면 비워두기)"
+            setText(if (controller.activeTempTestSsid() == null) "2127393302" else "")
+        }
+        box.addView(guide)
+        box.addView(
+            ssidInput,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        )
+        box.addView(
+            pwInput,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        )
+
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("1분 연결 테스트")
+            .setView(box)
+            .setPositiveButton("임시 등록 및 확인") { _, _ ->
+                if (Build.VERSION.SDK_INT >= 33 && !controller.hasNearbyPermission()) {
+                    toast("먼저 근처 Wi-Fi 기기 권한을 허용해 주세요.")
+                    requestPermissions(arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES), REQ_NEARBY_WIFI)
+                    return@setPositiveButton
+                }
+                controller.registerTempTestSuggestion(
+                    rawSsid = ssidInput.text.toString(),
+                    passphrase = pwInput.text.toString()
+                ) { res ->
+                    val ledgerVerifyLabel = if (res.verifiedInOsLedger) "정상 등록됨" else "미확인"
+                    val msg = buildString {
+                        appendLine("대상 Wi-Fi: ${res.ssid}")
+                        appendLine("등록 결과: ${res.statusLabel}")
+                        appendLine("대기 목록 확인: $ledgerVerifyLabel")
+                        appendLine("현재 자동 연결 대기: ${res.osLedger.count}곳")
+                        appendLine()
+                        if (res.verifiedInOsLedger) {
+                            append("앱을 닫고 기존 Wi-Fi를 끊은 뒤 5~15초 기다리면 자동으로 연결돼요.")
+                        } else if (res.errorMessage != null) {
+                            append("사유: ${res.errorMessage}")
+                        }
+                    }
+                    AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                        .setTitle(if (res.verifiedInOsLedger) "임시 시험 준비 완료" else "임시 등록 실패")
+                        .setMessage(msg)
+                        .setPositiveButton("확인", null)
+                        .setNeutralButton("인터넷 패널 열기") { _, _ -> openInternetDisconnectPanel() }
+                        .show()
+                }
+            }
+            .setNeutralButton("시험 항목 삭제") { _, _ ->
+                controller.removeTempTestSuggestion(
+                    profiles = profiles,
+                    selectedIds = effectiveSelectedIds(),
+                    localDomains = localDomainsMap(),
+                    masterEnabled = autoArmEnabled
+                ) { ledger ->
+                    toast("임시 시험 항목을 삭제했어요 (대기 ${ledger.count}곳).")
+                }
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun showDomainInputDialog(profile: Profile, onSaved: () -> Unit = {}) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            setTextColor(COLOR_TEXT_PRIMARY)
+            setHintTextColor(COLOR_TEXT_CAPTION)
+            setText(domainPrefs.getString(profile.id, "") ?: "")
+            hint = "예: wifisecure.kr"
+        }
+        box.addView(input)
+
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("${profile.ssid} · 보안 주소")
+            .setMessage("보안 Wi-Fi 인증서 확인을 위한 보안 주소를 한 번만 입력해 주세요.")
+            .setView(box)
+            .setPositiveButton("저장") { _, _ ->
+                val d = input.text.toString().trim().lowercase()
+                val valid = d.length in 1..253 && d.matches(
+                    Regex("(?i)^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
+                )
+                if (valid) {
+                    domainPrefs.edit().putString(profile.id, d).apply()
+                    excludedIds.remove(profile.id)
+                    persistOptOutState()
+                    updateSummaries()
+                    renderProfileCards()
+                    runBackgroundAutoArm(showToast = true, requestPermissionIfMissing = true)
+                    onSaved()
+                } else {
+                    toast("올바른 주소 형식이 아니에요.")
+                }
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun openInternetDisconnectPanel() {
+        val opened = runCatching {
+            startActivity(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))
+            true
+        }.getOrDefault(false)
+        if (!opened) {
+            runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+        }
+    }
+
+    private fun loadProfiles(forceRemote: Boolean) {
+        Thread {
+            try {
+                val loaded = ProfileRepository(this).load(forceRemote)
+                val arr = loaded.json.getJSONArray("profiles")
+                val parsed = ArrayList<Profile>(arr.length())
+                for (i in 0 until arr.length()) {
+                    parsed.add(Profile.from(arr.getJSONObject(i)))
+                }
+                runOnUiThread {
+                    profiles = parsed
+                    dbSource = loaded.source
+                    dbVersion = loaded.json.optString("version")
+                    persistOptOutState()
+                    updateSummaries()
+                    renderDynamicFilterChips()
+                    renderProfileCards()
+                    lastSnapshot?.let { applyLiveSnapshot(it) }
+
+                    if (autoArmEnabled && controller.hasNearbyPermission()) {
+                        val expectedEligible = controller.evaluateEligibility(
+                            profiles, effectiveSelectedIds(), localDomainsMap()
+                        ).eligible.size
+                        val ledger = controller.readOsSuggestionLedger()
+                        val hasTempTest = !controller.activeTempTestSsid().isNullOrBlank()
+                        if (expectedEligible > 0 &&
+                            (ledger.count < expectedEligible || (!hasTempTest && ledger.count != expectedEligible))
+                        ) {
+                            runBackgroundAutoArm(showToast = false, requestPermissionIfMissing = false)
+                        }
+                    }
+                }
+            } catch (e: Throwable) {
+                runOnUiThread {
+                    sheetMetaView.text = "목록을 불러오지 못했어요: ${e.message}"
+                }
+            }
+        }.start()
+    }
+
+    private fun refreshNearbySignals() {
+        Thread {
+            val found = controller.scanNearbySsidSignals()
+            runOnUiThread {
+                nearbySignals = found
+                updateSummaries()
+                renderProfileCards()
+            }
+        }.start()
+    }
+
+    private fun localDomainsMap(): Map<String, String> {
+        return domainPrefs.all.mapNotNull { (k, v) ->
+            (v as? String)?.takeIf { it.isNotBlank() }?.let { k to it }
+        }.toMap()
+    }
+
+    private fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        if (requestCode == REQ_NEARBY_WIFI && granted) {
+            if (pendingConnectAfterPermission) {
+                pendingConnectAfterPermission = false
+                pendingAutoArmAfterPermission = false
+                triggerConnect()
+            } else if (pendingAutoArmAfterPermission) {
+                pendingAutoArmAfterPermission = false
+                runBackgroundAutoArm(showToast = true, requestPermissionIfMissing = false)
+            }
+        } else if (requestCode == REQ_LOCATION && granted) {
+            controller.refreshNow()
+            refreshNearbySignals()
+        }
+    }
+
+    companion object {
+        private const val REQ_NEARBY_WIFI = 201
+        private const val REQ_LOCATION = 202
+        private const val KEY_AUTO_ARM_ENABLED = "auto_arm_enabled"
+        private const val KEY_EXCLUDE_OPEN_WIFI = "exclude_open_wifi"
+        private const val KEY_EXCLUDED_IDS = "excluded_profile_ids"
+        private const val KEY_MIGRATED_SEVEN_WIFI_DEFAULT_OFF_V1 = "migrated_seven_wifi_default_off_v1"
+        private const val SEVEN_WIFI_PROFILE_ID = "seven-wifi"
+        private const val FILTER_ALL = "all"
+        private const val FILTER_SECURE = "secure"
+        private const val FILTER_OPEN = "open"
+        private const val PRIMARY_NEUTRAL = 0
+        private const val PRIMARY_BLUE = 1
+        private const val PRIMARY_PORTAL = 2
+
+        // Samsung One UI Dark exact color tokens
+        private const val COLOR_BG_ROOT = 0xFF000000.toInt()
+        private const val COLOR_BG_SHEET = 0xFF101012.toInt()
+        private const val COLOR_BG_CARD = 0xFF17171A.toInt()
+        private const val COLOR_DIVIDER_CHIP = 0xFF26262A.toInt()
+        private const val COLOR_ACCENT_BLUE = 0xFF3E91FF.toInt()
+        private const val COLOR_STATUS_GREEN = 0xFF34C759.toInt()
+        private const val COLOR_WARN_AMBER = 0xFFFF9F0A.toInt()
+        private const val COLOR_TEXT_PRIMARY = 0xFFFAFAFA.toInt()
+        private const val COLOR_TEXT_SECONDARY = 0xFFA1A1AA.toInt()
+        private const val COLOR_TEXT_CAPTION = 0xFF6B7280.toInt()
+        private const val COLOR_HANDLE = 0xFF3F3F46.toInt()
+    }
+}
