@@ -207,7 +207,8 @@ class WifiConnectionController(
     private fun readCaptivePortalApiUrl(network: Network): String? {
         if (Build.VERSION.SDK_INT < 30) return null
         return runCatching {
-            connectivityManager.getLinkProperties(network)?.captivePortalApiUrl?.toString()
+            val lp = connectivityManager.getLinkProperties(network) ?: return@runCatching null
+            lp.javaClass.getMethod("getCaptivePortalApiUrl").invoke(lp)?.toString()
         }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
