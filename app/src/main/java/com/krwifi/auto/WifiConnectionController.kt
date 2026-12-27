@@ -16,11 +16,9 @@ import android.os.Looper
 import java.util.concurrent.Executors
 
 /**
- * Core Wi-Fi Controller (Phase 2 Auto-Arm + Live OS Suggestion Ledger + Self-Test).
- * - Real-time ConnectivityManager.NetworkCallback observer (FLAG_INCLUDE_LOCATION_INFO, minSdk 33).
- * - Background auto-arm via protected WifiEngine.sync() (zero modifications to WifiEngine.kt).
- * - Live readback of Android OS suggestion ledger via WifiManager.getNetworkSuggestions().
- * - Built-in code-level self-diagnosis + 1-minute temporary hotspot self-test.
+ * Core Wi-Fi Controller (One UI Clean UX + Plain Korean Copy + Opt-out Auto-Arm + Blocker 1/2/3 Guards).
+ * - Zero modifications to protected WifiEngine.kt or SyncWorkers.kt.
+ * - Plain, everyday Korean messages throughout status hints and self-check reports.
  */
 class WifiConnectionController(
     private val context: Context,
@@ -31,6 +29,11 @@ class WifiConnectionController(
         val ssids: List<String>,
         val readSuccess: Boolean,
         val errorMessage: String? = null
+    )
+
+    data class EligibilitySummary(
+        val eligible: List<Profile>,
+        val missingDomainEap: List<Profile>
     )
 
     data class LiveWifiSnapshot(
@@ -61,7 +64,7 @@ class WifiConnectionController(
     }
 
     sealed class DisconnectResult {
-        object Disconnected : DisconnectResult()
+        data class Disconnected(val disarmedOs: Boolean) : DisconnectResult()
         data class RequiresSystemPanel(val removeCode: Int) : DisconnectResult()
         data class Error(val message: String) : DisconnectResult()
     }
@@ -205,6 +208,16 @@ class WifiConnectionController(
             PackageManager.PERMISSION_GRANTED
     }
 
+    fun evaluateEligibility(
+        profiles: List<Profile>,
+        selectedIds: Set<String>,
+        localDomains: Map<String, String>
+    ): EligibilitySummary {
+        val chosen = profiles.filter { selectedIds.contains(it.id) }
+        val (eligible, missingEap) = partitionEligibility(chosen, localDomains)
+        return EligibilitySummary(eligible = eligible, missingDomainEap = missingEap)
+    }
+
     fun readOsSuggestionLedger(): OsLedgerSnapshot {
         return try {
             val list = wifiManager.networkSuggestions.orEmpty()
@@ -273,10 +286,23 @@ class WifiConnectionController(
         )
     }
 
-    /**
-     * Background Auto-Arm: keeps Android OS suggestion ledger synced even while connected to home Wi-Fi.
-     * Whenever the user walks into range of any armed SSID, Android OS connects automatically without opening the app.
-     */
+    fun disarmAllSuggestions(onDone: (OsLedgerSnapshot) -> Unit = {}) {
+        isScanning = false
+        cancelScanTimeout()
+        disconnectVerifyRunnable?.let { mainHandler.removeCallbacks(it) }
+        transientHint = null
+
+        worker.execute {
+            runCatching { wifiManager.removeNetworkSuggestions(emptyList()) }
+            activeTempTestSuggestion = null
+            activeTempTestSsid = null
+            val after = readOsSuggestionLedger()
+            onLog("disarmAllSuggestions -> count=${after.count}")
+            emitSnapshot()
+            mainHandler.post { onDone(after) }
+        }
+    }
+
     fun syncBackgroundAutoArm(
         profiles: List<Profile>,
         selectedIds: Set<String>,
@@ -289,8 +315,10 @@ class WifiConnectionController(
         worker.execute {
             try {
                 if (selectedIds.isEmpty() || eligible.isEmpty()) {
-                    // Cleanly disarm OS suggestions when user unchecks all eligible profiles
                     runCatching { wifiManager.removeNetworkSuggestions(emptyList()) }
+                    activeTempTestSuggestion?.let { testS ->
+                        runCatching { wifiManager.addNetworkSuggestions(listOf(testS)) }
+                    }
                     val after = readOsSuggestionLedger()
                     emitSnapshot()
                     mainHandler.post {
@@ -308,12 +336,11 @@ class WifiConnectionController(
                 }
 
                 val synced = WifiEngine(appContext, onLog).sync(profiles, selectedIds, localDomains)
-                // Re-apply temporary test suggestion if one is currently active
                 activeTempTestSuggestion?.let { testS ->
                     runCatching { wifiManager.addNetworkSuggestions(listOf(testS)) }
                 }
                 val after = readOsSuggestionLedger()
-                onLog("auto-arm sync=$synced osLedger=${after.count} (${after.ssids.joinToString()})")
+                onLog("auto-arm sync=$synced active=${after.count}")
                 emitSnapshot()
                 mainHandler.post {
                     onComplete(
@@ -345,14 +372,13 @@ class WifiConnectionController(
         }
     }
 
-    /**
-     * Pure code-level 1-tap self-diagnosis: syncs selected profiles, reads back WifiManager.getNetworkSuggestions(),
-     * and proves whether Android OS physically holds the auto-connect rules right now.
-     */
     fun runQuickSelfDiagnosis(
         profiles: List<Profile>,
         selectedIds: Set<String>,
         localDomains: Map<String, String>,
+        masterEnabled: Boolean,
+        excludeOpenWifi: Boolean,
+        excludedCount: Int,
         onReport: (SelfDiagnosisReport) -> Unit
     ) {
         val chosen = profiles.filter { selectedIds.contains(it.id) }
@@ -367,7 +393,7 @@ class WifiConnectionController(
 
             var syncedCount = 0
             var syncError: String? = null
-            if (nearbyOk && eligible.isNotEmpty()) {
+            if (masterEnabled && nearbyOk && eligible.isNotEmpty()) {
                 try {
                     syncedCount = WifiEngine(appContext, onLog).sync(profiles, selectedIds, localDomains)
                     activeTempTestSuggestion?.let { testS ->
@@ -382,43 +408,43 @@ class WifiConnectionController(
             emitSnapshot()
 
             val verdict = when {
-                !nearbyOk -> "[차단] 근처 Wi-Fi 기기 권한이 없어 OS 등록이 막혀 있습니다."
-                !wifiOn -> "[주의] 기기 Wi-Fi가 꺼져 있습니다."
-                selectedIds.isEmpty() -> "[대기] 선택된 프로필이 0개입니다. 하단에서 공공 Wi-Fi를 선택하세요."
+                !masterEnabled -> "[일시 중지] 자동 연결이 꺼져 있습니다. 홈 화면에서 다시 켜세요."
+                !nearbyOk -> "[권한 필요] 근처 Wi-Fi 기기 권한을 허용해야 자동 연결이 작동합니다."
+                !wifiOn -> "[확인 필요] 휴대폰 Wi-Fi가 꺼져 있습니다."
+                selectedIds.isEmpty() -> "[대기] 켜져 있는 공공 Wi-Fi가 없습니다. 목록에서 제외 항목을 확인하세요."
                 eligible.isEmpty() && missingEap.isNotEmpty() ->
-                    "[주의] 선택한 항목이 모두 도메인 미입력 EAP 보안망이라 OS 등록이 0개입니다."
-                syncError != null -> "[실패] 동기화 예외 발생: $syncError"
+                    "[설정 필요] 켜진 항목이 모두 보안 주소 입력이 필요한 보안 Wi-Fi입니다."
+                syncError != null -> "[오류] 동기화 실패: $syncError"
                 afterLedger.count > 0 ->
-                    "[합격] Android OS 장부에 ${afterLedger.count}개 자동연결 대기 확인됨. 앱을 꺼도 전파 범위 진입 시 자동 연결됩니다."
+                    "[정상] 자동 연결 대기 목록에 ${afterLedger.count}곳이 등록되어 있습니다. 앱을 닫아도 근처에 가면 자동으로 연결됩니다."
                 else ->
-                    "[주의] OS 장부 등록이 0개입니다. 시스템 설정에서 이 앱의 'Wi-Fi 제어/네트워크 제안 허용' 상태를 확인하세요."
+                    "[확인 필요] 대기 목록이 비어 있습니다. 휴대폰 알림에서 이 앱의 Wi-Fi 제안을 허용했는지 확인하세요."
             }
 
             val formatted = buildString {
-                appendLine("=== KRWiFi 자동연결 코드 자가진단 ===")
-                appendLine("기기: ${Build.MODEL} (Android ${Build.VERSION.RELEASE} / SDK ${Build.VERSION.SDK_INT})")
-                appendLine("Wi-Fi 전원: ${if (wifiOn) "ON" else "OFF"}")
-                appendLine("현재 연결망: ${snapBefore.displaySsid ?: if (snapBefore.isConnected) "연결됨(SSID 숨김)" else "미연결"}")
-                appendLine("근처 Wi-Fi 권한: ${if (nearbyOk) "허용 (PASS)" else "미허용 (FAIL)"}")
-                appendLine("위치 권한(SSID 감지): ${if (locationOk) "허용 (PASS)" else "미허용 (WARN)"}")
+                appendLine("=== 앱 상태 점검 결과 ===")
+                appendLine("기기: ${Build.MODEL} (Android ${Build.VERSION.RELEASE})")
+                appendLine("자동 연결 상태: ${if (masterEnabled) "켜짐" else "일시 중지"}")
+                appendLine("비밀번호 없는 Wi-Fi: ${if (excludeOpenWifi) "제외 중 (보안망만 사용)" else "포함 (기본)"}")
+                appendLine("직접 끈 Wi-Fi: ${excludedCount}곳")
+                appendLine("Wi-Fi 전원: ${if (wifiOn) "켜짐" else "꺼짐"}")
+                appendLine("현재 연결: ${snapBefore.displaySsid ?: if (snapBefore.isConnected) "연결됨 (이름 숨김)" else "미연결"}")
+                appendLine("근처 기기 권한: ${if (nearbyOk) "허용됨" else "필요"}")
+                appendLine("위치 권한(이름 표시): ${if (locationOk) "허용됨" else "미허용"}")
                 appendLine("--------------------------------")
-                appendLine("선택 프로필: ${selectedIds.size}개 (즉시 등록 가능: ${eligible.size}개)")
-                if (missingEap.isNotEmpty()) {
-                    appendLine("도메인 미입력 EAP 제외: ${missingEap.size}개 (${missingEap.joinToString { it.ssid }})")
-                }
-                appendLine("OS 장부 (동기화 전): ${beforeLedger.count}개")
-                appendLine("WifiEngine.sync 반환: ${syncedCount}개")
-                appendLine("OS 장부 (동기화 후 실측): ${afterLedger.count}개")
-                appendLine("OS 보유 SSID: ${if (afterLedger.ssids.isEmpty()) "없음" else afterLedger.ssids.joinToString(", ")}")
+                appendLine("바로 연결 가능: ${eligible.size}곳")
+                appendLine("보안 주소 입력 필요: ${missingEap.size}곳${if (missingEap.isNotEmpty()) " (${missingEap.joinToString { it.ssid }})" else ""}")
+                appendLine("대기 목록 (점검 전 -> 후): ${beforeLedger.count}곳 -> ${afterLedger.count}곳")
+                appendLine("대기 중인 이름: ${if (afterLedger.ssids.isEmpty()) "없음" else afterLedger.ssids.joinToString(", ")}")
                 if (activeTempTestSsid != null) {
-                    appendLine("임시 테스트망 활성: $activeTempTestSsid")
+                    appendLine("임시 시험 Wi-Fi: $activeTempTestSsid")
                 }
                 appendLine("--------------------------------")
-                appendLine("최종 판정: $verdict")
+                appendLine("판정: $verdict")
                 appendLine()
-                appendLine("[실전 확인 팁]")
-                appendLine("1. 최초 1회 상단 알림 '네트워크 제안 허용'을 반드시 수락해야 합니다.")
-                appendLine("2. Android OS는 기존에 수동 저장된 Wi-Fi(예: 집 공유기)가 잡혀 있으면 제안망보다 기존 저장망을 우선합니다.")
+                appendLine("[참고 사항]")
+                appendLine("1. 처음 1회 상단 알림의 '네트워크 제안 허용'을 수락해야 자동 연결이 동작합니다.")
+                appendLine("2. 집 공유기처럼 이미 저장된 Wi-Fi가 주변에 있으면 기존 Wi-Fi가 우선 연결됩니다.")
             }
 
             val report = SelfDiagnosisReport(
@@ -439,10 +465,6 @@ class WifiConnectionController(
         }
     }
 
-    /**
-     * Registers 1 temporary WPA2 or OPEN hotspot/test Wi-Fi suggestion directly into Android OS
-     * and reads back WifiManager.getNetworkSuggestions() for immediate proof.
-     */
     fun registerTempTestSuggestion(
         rawSsid: String,
         passphrase: String?,
@@ -455,10 +477,10 @@ class WifiConnectionController(
                     TempTestResult(
                         ssid = "",
                         statusCode = -1,
-                        statusLabel = "SSID가 비어 있습니다",
+                        statusLabel = "Wi-Fi 이름이 비어 있습니다",
                         verifiedInOsLedger = false,
                         osLedger = readOsSuggestionLedger(),
-                        errorMessage = "테스트할 Wi-Fi 이름(SSID)을 입력하세요."
+                        errorMessage = "시험할 Wi-Fi 이름을 입력하세요."
                     )
                 )
             }
@@ -474,7 +496,7 @@ class WifiConnectionController(
                         statusLabel = "비밀번호 길이 오류",
                         verifiedInOsLedger = false,
                         osLedger = readOsSuggestionLedger(),
-                        errorMessage = "WPA2 비밀번호는 8~63자여야 합니다 (개방형 테스트는 비워두세요)."
+                        errorMessage = "비밀번호는 8~63자여야 합니다 (비밀번호가 없다면 비워두세요)."
                     )
                 )
             }
@@ -483,7 +505,6 @@ class WifiConnectionController(
 
         worker.execute {
             try {
-                // Remove previous temporary test suggestion if any
                 activeTempTestSuggestion?.let { prev ->
                     runCatching { wifiManager.removeNetworkSuggestions(listOf(prev)) }
                 }
@@ -526,7 +547,7 @@ class WifiConnectionController(
                         TempTestResult(
                             ssid = ssid,
                             statusCode = -1,
-                            statusLabel = "예외 발생",
+                            statusLabel = "오류 발생",
                             verifiedInOsLedger = false,
                             osLedger = ledger,
                             errorMessage = e.message ?: e.javaClass.simpleName
@@ -541,6 +562,7 @@ class WifiConnectionController(
         profiles: List<Profile>,
         selectedIds: Set<String>,
         localDomains: Map<String, String>,
+        masterEnabled: Boolean,
         onDone: (OsLedgerSnapshot) -> Unit
     ) {
         worker.execute {
@@ -549,8 +571,7 @@ class WifiConnectionController(
             }
             activeTempTestSuggestion = null
             activeTempTestSsid = null
-            // Re-sync normal selected profiles so user's main selections stay intact
-            if (hasNearbyPermission() && selectedIds.isNotEmpty()) {
+            if (masterEnabled && hasNearbyPermission() && selectedIds.isNotEmpty()) {
                 runCatching { WifiEngine(appContext, onLog).sync(profiles, selectedIds, localDomains) }
             }
             val ledger = readOsSuggestionLedger()
@@ -585,7 +606,7 @@ class WifiConnectionController(
         }
 
         isScanning = true
-        transientHint = "공공 Wi-Fi 자동연결 제안 등록 중..."
+        transientHint = "자동 연결 대기 목록을 준비하고 있어요"
         emitSnapshot()
         scheduleScanTimeout()
 
@@ -597,7 +618,7 @@ class WifiConnectionController(
                 }
                 val ledger = readOsSuggestionLedger()
                 if (synced > 0) {
-                    transientHint = "OS 자동연결 ${ledger.count}개 대기 · 전파 감지 시 자동 연결"
+                    transientHint = "자동 연결 대기 ${ledger.count}곳 · 근처에 가면 자동 연결돼요"
                     emitSnapshot()
                     mainHandler.post {
                         onResult(ConnectResult.Synced(synced, ledger.count, missingDomainEap.size))
@@ -605,10 +626,10 @@ class WifiConnectionController(
                 } else {
                     isScanning = false
                     cancelScanTimeout()
-                    transientHint = "등록 가능한 Wi-Fi 제안이 없습니다"
+                    transientHint = "등록할 수 있는 Wi-Fi가 없어요"
                     emitSnapshot()
                     mainHandler.post {
-                        onResult(ConnectResult.Error("제안 등록 실패 (권한 또는 프로필 조건 확인)"))
+                        onResult(ConnectResult.Error("등록에 실패했어요. 권한과 목록을 확인해 주세요."))
                     }
                 }
             } catch (e: Throwable) {
@@ -629,15 +650,14 @@ class WifiConnectionController(
         disconnectVerifyRunnable?.let { mainHandler.removeCallbacks(it) }
 
         val snap = currentSnapshot()
-        if (snap.isConnected && !snap.ssidMasked && !snap.isManagedSuggestionActive) {
-            // Connected to a user-saved system Wi-Fi (e.g. home router): preserve armed public Wi-Fi suggestions
-            transientHint = "시스템 저장망은 하단 패널에서 1탭 해제하세요 (자동연결 대기 유지)"
+        if (snap.isConnected && (!snap.isManagedSuggestionActive || snap.ssidMasked)) {
+            transientHint = "저장된 Wi-Fi는 아래 인터넷 패널에서 끊어 주세요"
             emitSnapshot()
             mainHandler.post { onResult(DisconnectResult.RequiresSystemPanel(0)) }
             return
         }
 
-        transientHint = "연결 해제 요청 중..."
+        transientHint = "연결을 끊고 있어요..."
         emitSnapshot()
 
         worker.execute {
@@ -651,11 +671,11 @@ class WifiConnectionController(
                     refreshActiveState()
                     val stillConnected = activeWifiNetwork != null || isActiveNetworkWifi()
                     if (!stillConnected) {
-                        transientHint = "Wi-Fi 연결이 해제되었습니다"
+                        transientHint = null
                         emitSnapshot()
-                        onResult(DisconnectResult.Disconnected)
+                        onResult(DisconnectResult.Disconnected(disarmedOs = true))
                     } else {
-                        transientHint = "시스템 저장망은 하단 패널에서 1탭 해제하세요"
+                        transientHint = "인터넷 패널에서 연결을 끊어 주세요"
                         emitSnapshot()
                         onResult(DisconnectResult.RequiresSystemPanel(code))
                     }
@@ -670,11 +690,6 @@ class WifiConnectionController(
                 }
             }
         }
-    }
-
-    fun clearTransientHint() {
-        transientHint = null
-        emitSnapshot()
     }
 
     fun scanNearbySsidSignals(): Map<String, Int> {
@@ -786,14 +801,14 @@ class WifiConnectionController(
 
     companion object {
         fun suggestionStatusLabel(code: Int): String = when (code) {
-            WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS -> "OS 등록 성공 (자동연결 대기 활성)"
-            WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_DUPLICATE -> "이미 OS 장부에 등록됨"
-            WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_APP_DISALLOWED -> "OS에서 이 앱의 Wi-Fi 제안이 거부됨 (시스템 설정에서 허용 필요)"
-            WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_EXCEEDS_MAX_PER_APP -> "앱당 최대 등록 개수 초과"
-            WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_NOT_ALLOWED -> "OS 정책상 이 네트워크 제안 불가"
-            WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_INVALID -> "SSID 또는 비밀번호 규격 오류"
-            WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_INTERNAL -> "Android OS 내부 오류"
-            else -> "OS 응답 코드: $code"
+            WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS -> "대기 목록 등록 완료"
+            WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_DUPLICATE -> "이미 대기 목록에 있음"
+            WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_APP_DISALLOWED -> "휴대폰 설정에서 Wi-Fi 제안이 거부되어 있음"
+            WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_EXCEEDS_MAX_PER_APP -> "등록 가능한 최대 개수 초과"
+            WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_NOT_ALLOWED -> "등록할 수 없는 Wi-Fi 정책"
+            WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_INVALID -> "이름 또는 비밀번호 형식 오류"
+            WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_INTERNAL -> "안드로이드 시스템 일시 오류"
+            else -> "응답 코드: $code"
         }
 
         fun isEncryptedSecurity(securityType: Int?): Boolean {
@@ -810,11 +825,11 @@ class WifiConnectionController(
         fun securityLabel(securityType: Int?): String = when (securityType) {
             WifiInfo.SECURITY_TYPE_EAP,
             WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE,
-            WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE_192_BIT -> "EAP 보안"
+            WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE_192_BIT -> "기업용 보안"
             WifiInfo.SECURITY_TYPE_SAE -> "WPA3 보안"
             WifiInfo.SECURITY_TYPE_PSK -> "WPA2 보안"
-            WifiInfo.SECURITY_TYPE_OWE -> "OWE 암호화"
-            WifiInfo.SECURITY_TYPE_OPEN -> "개방형 (비암호화)"
+            WifiInfo.SECURITY_TYPE_OWE -> "암호화 연결"
+            WifiInfo.SECURITY_TYPE_OPEN -> "비밀번호 없음"
             else -> "보안 확인 중"
         }
 
