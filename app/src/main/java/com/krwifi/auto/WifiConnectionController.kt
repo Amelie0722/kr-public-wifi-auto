@@ -16,9 +16,8 @@ import android.os.Looper
 import java.util.concurrent.Executors
 
 /**
- * Core Wi-Fi Controller (One UI Clean UX + Plain Korean Copy + Opt-out Auto-Arm + Blocker 1/2/3 Guards).
+ * Core Wi-Fi Controller (Phase 4 Shell — Opt-out Auto-Arm + Plain Korean Copy + Blocker 1/2/3 Safety Guards).
  * - Zero modifications to protected WifiEngine.kt or SyncWorkers.kt.
- * - Plain, everyday Korean messages throughout status hints and self-check reports.
  */
 class WifiConnectionController(
     private val context: Context,
@@ -809,17 +808,6 @@ class WifiConnectionController(
             WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_INVALID -> "이름 또는 비밀번호 형식 오류"
             WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_INTERNAL -> "안드로이드 시스템 일시 오류"
             else -> "응답 코드: $code"
-        }
-
-        fun isEncryptedSecurity(securityType: Int?): Boolean {
-            return securityType in setOf(
-                WifiInfo.SECURITY_TYPE_PSK,
-                WifiInfo.SECURITY_TYPE_EAP,
-                WifiInfo.SECURITY_TYPE_SAE,
-                WifiInfo.SECURITY_TYPE_OWE,
-                WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE,
-                WifiInfo.SECURITY_TYPE_EAP_WPA3_ENTERPRISE_192_BIT
-            )
         }
 
         fun securityLabel(securityType: Int?): String = when (securityType) {

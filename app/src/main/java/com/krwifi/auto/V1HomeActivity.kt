@@ -1,6 +1,8 @@
 package com.krwifi.auto
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
@@ -9,6 +11,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -22,6 +26,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -32,13 +37,13 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * KRWiFi Clean One UI Utility Home Activity (Phase 3 Pivot).
- * - Solid surface (#0D0F14) + subtle status gradient + 100% opaque rounded focus cards (#191D24).
- * - Top 1-line minimal vector venue chip (24dp Material Symbols style) + 48dp Settings gear.
- * - 100% opaque expandable Bottom Sheet (#161A22) + 72% modal dim scrim (zero bleed-through).
- * - Scrollable Settings sheet with bottom inset padding, zero colorful borders, collapsed Developer Tools.
- * - Everyday Korean UX writing + Opt-out default ON + Blocker 1/2/3 safety guards.
- * - Samsung One UI 24dp outer margins, M3 16dp card padding, 48dp min touch targets, 200% font scale safe.
+ * KRWiFi Phase 4 Core Shell (Pattern 1: 55:45 Split + System Light/Dark Auto-Sync + 3-Motion Package).
+ * - Upper 55%: Full-bleed pluggable DioramaStageView (breathing zoom + ambient venue overlay, zero overlap).
+ * - Lower 45%: 100% opaque rounded Control Deck with permanently fixed thumb-zone primary button.
+ * - Animated 260ms slide-up 100% opaque Bottom Sheet + smooth scrim fade (zero text bleed-through).
+ * - Category-agnostic dynamic filter chips (auto-adapts when Phase 3 profiles.json categories arrive).
+ * - Scrollable Settings sheet with bottom inset padding, zero clipping, collapsed Developer Tools.
+ * - Preserves Opt-out default ON, Blocker 1/2/3 safety guards, plain Korean copy, and 12 protected files 0-Diff.
  */
 class V1HomeActivity : Activity() {
 
@@ -46,6 +51,7 @@ class V1HomeActivity : Activity() {
     private val domainPrefs by lazy { getSharedPreferences("local_domains", 0) }
     private val uiPrefs by lazy { getSharedPreferences("ui", 0) }
 
+    private lateinit var palette: ShellPalette
     private lateinit var controller: WifiConnectionController
     private val uiHandler = Handler(Looper.getMainLooper())
     private var debouncedAutoArmTask: Runnable? = null
@@ -57,37 +63,41 @@ class V1HomeActivity : Activity() {
     private var nearbySignals: Map<String, Int> = emptyMap()
     private var dbSource: String = "내장"
     private var dbVersion: String = ""
-    private var activeFilter: String = "전체"
+    private var activeFilterKey: String = FILTER_ALL
     private var sheetExpanded: Boolean = false
     private var lastSnapshot: WifiConnectionController.LiveWifiSnapshot? = null
     private var pendingConnectAfterPermission = false
     private var pendingAutoArmAfterPermission = false
 
-    // Persistent Home Views
+    // Persistent Home Shell Views (55:45 Split)
     private lateinit var rootContainer: FrameLayout
-    private lateinit var surfaceBackdrop: OneUiSurfaceBackdropView
+    private lateinit var stageView: DioramaStageView
     private lateinit var topBar: LinearLayout
+    private lateinit var venuePill: LinearLayout
     private lateinit var venueIconView: VenueSymbolIconView
     private lateinit var venueLabelView: TextView
     private lateinit var settingsBtn: FrameLayout
+    private lateinit var settingsGearIcon: SettingsGearIconView
 
-    private lateinit var homeScroll: ScrollView
-    private lateinit var statusIconView: OneUiStatusIconView
-    private lateinit var stateTitleView: TextView
-    private lateinit var stateSubView: TextView
+    // Lower 45% Fixed Thumb-Zone Control Deck
+    private lateinit var controlDeck: LinearLayout
+    private lateinit var statusBadgePill: LinearLayout
+    private lateinit var statusDotView: View
+    private lateinit var statusBadgeText: TextView
+    private lateinit var heroTitleView: TextView
+    private lateinit var heroSubView: TextView
     private lateinit var primaryActionBtn: TextView
     private lateinit var secondaryActionBtn: TextView
+    private lateinit var dockBar: LinearLayout
+    private lateinit var dockTitleView: TextView
+    private lateinit var dockSubView: TextView
+    private lateinit var dockChevronView: TextView
 
-    private lateinit var summaryTitleView: TextView
-    private lateinit var summarySubView: TextView
-
-    // 100% Opaque Bottom Sheet + Scrim
+    // Animated 100% Opaque Expandable Bottom Sheet + Dim Scrim
     private lateinit var sheetScrim: View
-    private lateinit var sheetContainer: LinearLayout
+    private lateinit var sheetModal: LinearLayout
     private lateinit var sheetTitleView: TextView
     private lateinit var sheetMetaView: TextView
-    private lateinit var sheetChevronView: TextView
-    private lateinit var sheetBody: LinearLayout
     private lateinit var sheetOpenSwitch: Switch
     private lateinit var sheetResetBtn: TextView
     private lateinit var filterRow: LinearLayout
@@ -96,25 +106,24 @@ class V1HomeActivity : Activity() {
     private var suppressSheetSwitchEvent = false
     private var topInsetPx = 0
     private var bottomInsetPx = 0
-    private var collapsedSheetHeightPx = 0
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        palette = ShellTheme.resolve(this)
         configureEdgeToEdge()
 
         autoArmEnabled = uiPrefs.getBoolean(KEY_AUTO_ARM_ENABLED, true)
         excludeOpenWifi = uiPrefs.getBoolean(KEY_EXCLUDE_OPEN_WIFI, false)
         excludedIds.addAll(uiPrefs.getStringSet(KEY_EXCLUDED_IDS, emptySet()).orEmpty())
-        // Clear any leftover legacy manual photo skin overrides
         SkinMatchResolver.clearManualChipOverride()
 
         controller = WifiConnectionController(this) { msg ->
-            android.util.Log.i("KRWiFiOneUI", msg)
+            android.util.Log.i("KRWiFiShell", msg)
         }
 
-        buildViewHierarchyOnce()
+        buildShellHierarchyOnce()
         setContentView(rootContainer)
 
         loadProfiles(forceRemote = false)
@@ -123,6 +132,7 @@ class V1HomeActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        stageView.setAnimationsActive(true)
         controller.startObserving { snapshot ->
             applyLiveSnapshot(snapshot)
         }
@@ -131,12 +141,14 @@ class V1HomeActivity : Activity() {
 
     override fun onStop() {
         debouncedAutoArmTask?.let { uiHandler.removeCallbacks(it) }
+        stageView.setAnimationsActive(false)
         controller.stopObserving()
         super.onStop()
     }
 
     override fun onDestroy() {
         debouncedAutoArmTask?.let { uiHandler.removeCallbacks(it) }
+        stageView.release()
         controller.shutdown()
         super.onDestroy()
     }
@@ -156,64 +168,64 @@ class V1HomeActivity : Activity() {
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
         window.decorView.post {
+            val navFlags = if (palette.isDark) 0 else WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             window.insetsController?.setSystemBarsAppearance(
-                0,
+                navFlags,
                 WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                     WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
             )
         }
     }
 
-    private fun buildViewHierarchyOnce() {
+    private fun buildShellHierarchyOnce() {
         val density = resources.displayMetrics.density
+        val screenH = resources.displayMetrics.heightPixels
 
         rootContainer = FrameLayout(this).apply {
-            setBackgroundColor(OneUiTokens.BG_CANVAS)
+            setBackgroundColor(palette.bgCanvas)
         }
 
-        // Layer 1: Calm solid canvas + subtle status gradient
-        surfaceBackdrop = OneUiSurfaceBackdropView(this)
+        // Layer 1: Upper 55% Full-Bleed Diorama Stage (extends slightly behind deck top radius for seamless join)
+        val stageHeightPx = (screenH * 0.60f).toInt().coerceAtLeast(dp(340))
+        stageView = DioramaStageView(this)
         rootContainer.addView(
-            surfaceBackdrop,
+            stageView,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
+                stageHeightPx,
+                Gravity.TOP
             )
         )
 
-        // Layer 2: Main vertical column (Top Bar + Scrollable Home Cards)
-        val homeFrame = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-
-        // Top Bar (One UI 24dp outer horizontal margin, 48dp touch target gear)
+        // Layer 2: Floating Top Bar over Stage (Venue 1-line pill + 48dp Settings Gear)
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(24), dp(14), dp(24), dp(10))
+            setPadding(dp(20), dp(14), dp(20), dp(10))
         }
 
-        val venueChip = LinearLayout(this).apply {
+        venuePill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(40)
             setPadding(dp(12), dp(8), dp(14), dp(8))
-            background = OneUiTokens.pillDrawable(density, fillColor = OneUiTokens.SURFACE_CARD)
+            background = ShellTheme.pillDrawable(density, palette.topPillFill, palette.topPillStroke)
+            elevation = 4f * density
         }
         venueIconView = VenueSymbolIconView(this)
-        venueChip.addView(venueIconView, LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+        venuePill.addView(venueIconView, LinearLayout.LayoutParams(dp(18), dp(18)).apply {
             marginEnd = dp(8)
         })
         venueLabelView = TextView(this).apply {
             text = "주변 공간"
-            textSize = 13f
-            setTextColor(OneUiTokens.TEXT_PRIMARY)
+            textSize = 13.5f
+            setTextColor(palette.topPillText)
             setTypeface(null, Typeface.BOLD)
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
         }
-        venueChip.addView(venueLabelView)
-        topBar.addView(venueChip, LinearLayout.LayoutParams(
+        venuePill.addView(venueLabelView)
+        topBar.addView(venuePill, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ))
@@ -221,328 +233,308 @@ class V1HomeActivity : Activity() {
         topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
 
         settingsBtn = FrameLayout(this).apply {
-            background = OneUiTokens.pillDrawable(density, fillColor = OneUiTokens.SURFACE_CARD)
+            background = ShellTheme.pillDrawable(density, palette.topPillFill, palette.topPillStroke)
+            elevation = 4f * density
             isClickable = true
             isFocusable = true
             contentDescription = "설정"
-            addView(
-                SettingsGearIconView(this@V1HomeActivity),
-                FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+            settingsGearIcon = SettingsGearIconView(this@V1HomeActivity).apply {
+                setIconTint(palette.topPillText)
+            }
+            addView(settingsGearIcon, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+            setOnClickListener { openSettingsSheet() }
+        }
+        ShellTheme.attachTactileSpring(settingsBtn, 0.92f)
+        topBar.addView(settingsBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
+
+        rootContainer.addView(
+            topBar,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
             )
-            setOnClickListener {
-                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                openSettingsSheet()
+        )
+
+        // Layer 3: Lower 45% 100% Opaque Fixed Thumb-Zone Control Deck (Never blocks diorama focal center)
+        val deckMinHeightPx = (screenH * 0.43f).toInt().coerceAtLeast(dp(300))
+        controlDeck = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            minimumHeight = deckMinHeightPx
+            background = ShellTheme.topRoundedSurface(density, palette.deckSurface, topRadiusDp = 28f)
+            elevation = 12f * density
+            setPadding(dp(24), dp(22), dp(24), dp(16))
+        }
+
+        // Status Badge Pill ("● 안전하게 연결됨")
+        statusBadgePill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(5), dp(12), dp(5))
+            background = ShellTheme.pillDrawable(density, ShellTheme.tintedFill(palette.accentBlue, 0x1E))
+        }
+        statusDotView = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(palette.accentBlue)
             }
         }
-        topBar.addView(settingsBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
-        homeFrame.addView(topBar, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
+        statusBadgePill.addView(statusDotView, LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+            marginEnd = dp(6)
+        })
+        statusBadgeText = TextView(this).apply {
+            text = "자동 연결 준비"
+            textSize = 12f
+            setTextColor(palette.accentBlue)
+            setTypeface(null, Typeface.BOLD)
+            setSingleLine(true)
+        }
+        statusBadgePill.addView(statusBadgeText)
+        controlDeck.addView(statusBadgePill, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ))
 
-        // Scrollable Home Content (200% font scale safe, never overlaps bottom sheet)
-        homeScroll = ScrollView(this).apply {
-            isVerticalScrollBarEnabled = false
-            clipToPadding = false
-        }
-        val contentCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(16), dp(24), dp(24))
-        }
-
-        // Primary One UI Focus Card (100% opaque #191D24, 26dp radius, zero border)
-        val statusCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(20), dp(28), dp(20), dp(22))
-            background = OneUiTokens.roundedSurface(
-                density = density,
-                fillColor = OneUiTokens.SURFACE_CARD,
-                radiusDp = 26f
-            )
-        }
-
-        statusIconView = OneUiStatusIconView(this)
-        statusCard.addView(statusIconView, LinearLayout.LayoutParams(dp(64), dp(64)))
-
-        stateTitleView = TextView(this).apply {
-            text = "자동 연결 준비 중"
-            textSize = 22f
-            setTextColor(OneUiTokens.TEXT_PRIMARY)
+        // Hero Title (SSID when connected / Auto-connect summary when idle)
+        heroTitleView = TextView(this).apply {
+            text = "공공 Wi-Fi 준비 중"
+            textSize = 24f
+            setTextColor(palette.textPrimary)
             setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            setLineSpacing(0f, 1.2f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
-        statusCard.addView(stateTitleView, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(18) })
-
-        stateSubView = TextView(this).apply {
-            text = "앱을 닫아도 근처 공공 Wi-Fi에 자동 연결돼요"
-            textSize = 14f
-            setTextColor(OneUiTokens.TEXT_SECONDARY)
-            gravity = Gravity.CENTER
-            setLineSpacing(0f, 1.4f)
-        }
-        statusCard.addView(stateSubView, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(8) })
-
-        primaryActionBtn = TextView(this).apply {
-            text = "자동 연결 켜기"
-            textSize = 15f
-            setTextColor(OneUiTokens.TEXT_PRIMARY)
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            minimumHeight = dp(52)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = OneUiTokens.roundedSurface(
-                density = density,
-                fillColor = OneUiTokens.ACCENT_BLUE,
-                radiusDp = 16f
-            )
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                onPrimaryActionTapped()
-            }
-        }
-        statusCard.addView(primaryActionBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(24) })
-
-        // Contextual Secondary Button (only shown for permissions or Blocker 1 1-tap Wi-Fi opt-out)
-        secondaryActionBtn = TextView(this).apply {
-            visibility = View.GONE
-            textSize = 14f
-            setTextColor(OneUiTokens.TEXT_PRIMARY)
-            setTypeface(null, Typeface.BOLD)
-            gravity = Gravity.CENTER
-            minimumHeight = dp(48)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = OneUiTokens.roundedSurface(
-                density = density,
-                fillColor = OneUiTokens.SURFACE_CHIP,
-                radiusDp = 14f
-            )
-        }
-        statusCard.addView(secondaryActionBtn, LinearLayout.LayoutParams(
+        controlDeck.addView(heroTitleView, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(10) })
 
-        contentCol.addView(statusCard, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-
-        // Summary Focus Card (Blocker 3 split clarity, tappable -> opens Bottom Sheet)
-        val summaryCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(64)
-            setPadding(dp(20), dp(16), dp(20), dp(16))
-            background = OneUiTokens.roundedSurface(
-                density = density,
-                fillColor = OneUiTokens.SURFACE_CARD,
-                radiusDp = 22f
-            )
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                setSheetExpanded(true)
-            }
-        }
-        val summaryCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        summaryTitleView = TextView(this).apply {
-            text = "자동 연결 대기 목록"
-            textSize = 15f
-            setTextColor(OneUiTokens.TEXT_PRIMARY)
-            setTypeface(null, Typeface.BOLD)
-        }
-        summarySubView = TextView(this).apply {
-            text = "공공 Wi-Fi 목록을 불러오고 있어요"
-            textSize = 13f
-            setTextColor(OneUiTokens.TEXT_MUTED)
+        // Hero Subtitle (Security + Signal or Everyday Status)
+        heroSubView = TextView(this).apply {
+            text = "앱을 닫아도 근처에 가면 자동으로 연결돼요"
+            textSize = 14f
+            setTextColor(palette.textSecondary)
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
             setLineSpacing(0f, 1.35f)
         }
-        summaryCol.addView(summaryTitleView)
-        summaryCol.addView(summarySubView, LinearLayout.LayoutParams(
+        controlDeck.addView(heroSubView, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(4) })
 
-        summaryCard.addView(summaryCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(12)
-        })
-        val summaryArrow = TextView(this).apply {
-            text = "보기"
-            textSize = 13f
-            setTextColor(OneUiTokens.ACCENT_SCAN)
+        // Flexible spacer keeps Primary Action Button + Bottom Dock anchored consistently in the Thumb Zone
+        controlDeck.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+
+        // Permanently Fixed Thumb-Zone Primary Action Button (with tactile spring)
+        primaryActionBtn = TextView(this).apply {
+            text = "자동 연결 켜기"
+            textSize = 15.5f
+            setTextColor(0xFFFFFFFF.toInt())
             setTypeface(null, Typeface.BOLD)
-        }
-        summaryCard.addView(summaryArrow)
-
-        contentCol.addView(summaryCard, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(12) })
-
-        homeScroll.addView(contentCol)
-        homeFrame.addView(homeScroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            0,
-            1f
-        ))
-
-        rootContainer.addView(homeFrame, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
-        ))
-
-        // Layer 3: 72% Dim Scrim behind expanded Bottom Sheet (blocks bleed-through & taps)
-        sheetScrim = View(this).apply {
-            setBackgroundColor(OneUiTokens.SCRIM_DIM)
-            visibility = View.GONE
-            isClickable = true
-            setOnClickListener { setSheetExpanded(false) }
-        }
-        rootContainer.addView(sheetScrim, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
-        ))
-
-        // Layer 4: 100% Opaque Bottom Sheet (#161A22, M3 28dp top radius, 32x4dp handle)
-        sheetContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = OneUiTokens.topRoundedSurface(
-                density = density,
-                fillColor = OneUiTokens.SURFACE_SHEET,
-                topRadiusDp = 28f
-            )
-            elevation = 16f * density
-            isClickable = true
-        }
-
-        // Top Header (Drag Handle + Title + Meta + Expand/Collapse Button)
-        val sheetHeaderWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            minimumHeight = dp(54)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = ShellTheme.roundedSurface(density, palette.accentBlue, radiusDp = 16f)
             isClickable = true
             isFocusable = true
-            setOnClickListener {
-                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                setSheetExpanded(!sheetExpanded)
-            }
+            setOnClickListener { onPrimaryActionTapped() }
         }
-        val handleBar = View(this).apply {
-            background = OneUiTokens.pillDrawable(density, fillColor = 0x55CBD5E1)
+        ShellTheme.attachTactileSpring(primaryActionBtn, 0.96f)
+        controlDeck.addView(primaryActionBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(14) })
+
+        // Contextual Secondary Escape Hatch / Permission Chip (only visible when actionable)
+        secondaryActionBtn = TextView(this).apply {
+            visibility = View.GONE
+            textSize = 13f
+            setTextColor(palette.textSecondary)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(44)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = ShellTheme.roundedSurface(density, palette.cardSurface, radiusDp = 12f)
+            isClickable = true
+            isFocusable = true
         }
-        sheetHeaderWrap.addView(handleBar, LinearLayout.LayoutParams(dp(32), dp(4)).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-            topMargin = dp(10)
+        ShellTheme.attachTactileSpring(secondaryActionBtn, 0.97f)
+        controlDeck.addView(secondaryActionBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+
+        // Subtle Hairline Divider above Wi-Fi List Dock
+        controlDeck.addView(View(this).apply {
+            setBackgroundColor(palette.divider)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)).apply {
+            topMargin = dp(16)
+            bottomMargin = dp(8)
         })
 
-        val headerRow = LinearLayout(this).apply {
+        // Docked Bottom Bar -> Opens 100% Opaque Animated Bottom Sheet
+        dockBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(56)
-            setPadding(dp(24), dp(10), dp(24), dp(12))
+            minimumHeight = dp(52)
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { setSheetExpanded(true) }
         }
-        val headerTextCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        sheetTitleView = TextView(this).apply {
+        ShellTheme.attachTactileSpring(dockBar, 0.98f)
+
+        val dockTextCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        dockTitleView = TextView(this).apply {
             text = "공공 Wi-Fi 목록"
-            textSize = 16f
-            setTextColor(OneUiTokens.TEXT_PRIMARY)
+            textSize = 15f
+            setTextColor(palette.textPrimary)
             setTypeface(null, Typeface.BOLD)
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
         }
-        sheetMetaView = TextView(this).apply {
-            text = "목록 확인 중..."
-            textSize = 12f
-            setTextColor(OneUiTokens.TEXT_MUTED)
+        dockSubView = TextView(this).apply {
+            text = "목록을 불러오고 있어요"
+            textSize = 12.5f
+            setTextColor(palette.textMuted)
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
         }
-        headerTextCol.addView(sheetTitleView)
-        headerTextCol.addView(sheetMetaView, LinearLayout.LayoutParams(
+        dockTextCol.addView(dockTitleView)
+        dockTextCol.addView(dockSubView, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(3) })
-
-        headerRow.addView(headerTextCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+        ).apply { topMargin = dp(2) })
+        dockBar.addView(dockTextCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = dp(12)
         })
 
-        sheetChevronView = TextView(this).apply {
-            text = "열기 ▲"
-            textSize = 12f
-            setTextColor(OneUiTokens.TEXT_SECONDARY)
+        dockChevronView = TextView(this).apply {
+            text = "목록 ▲"
+            textSize = 12.5f
+            setTextColor(palette.textSecondary)
             setTypeface(null, Typeface.BOLD)
             minimumHeight = dp(36)
             gravity = Gravity.CENTER
             setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = OneUiTokens.pillDrawable(density, fillColor = OneUiTokens.SURFACE_CHIP)
+            background = ShellTheme.pillDrawable(density, palette.chipSurface)
         }
-        headerRow.addView(sheetChevronView)
-        sheetHeaderWrap.addView(headerRow)
-        sheetContainer.addView(sheetHeaderWrap)
+        dockBar.addView(dockChevronView)
+        controlDeck.addView(dockBar)
 
-        // Track collapsed height so Home scroll content never gets covered by the docked bar
-        sheetContainer.addOnLayoutChangeListener { _, _, top, _, bottom, _, _, _, _ ->
-            if (!sheetExpanded) {
-                val measured = bottom - top
-                if (measured > 0 && measured != collapsedSheetHeightPx) {
-                    collapsedSheetHeightPx = measured
-                    updateHomeScrollBottomPadding()
-                }
-            }
-        }
+        rootContainer.addView(
+            controlDeck,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        )
 
-        // Expandable Sheet Body
-        sheetBody = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        // Layer 4: Smooth Fade Dim Scrim (blocks background bleed & taps while sheet is open)
+        sheetScrim = View(this).apply {
+            setBackgroundColor(palette.scrimDim)
             visibility = View.GONE
+            alpha = 0f
+            isClickable = true
+            setOnClickListener { setSheetExpanded(false) }
+        }
+        rootContainer.addView(
+            sheetScrim,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        // Layer 5: 100% Opaque Animated Slide-Up Bottom Sheet (zero bleed-through)
+        val modalH = (screenH * 0.80f).toInt().coerceAtLeast(dp(440))
+        sheetModal = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ShellTheme.topRoundedSurface(density, palette.deckSurface, topRadiusDp = 28f)
+            elevation = 20f * density
+            visibility = View.GONE
+            isClickable = true
         }
 
-        // Blocker 1 Toggle Card inside Bottom Sheet
+        val handleBar = View(this).apply {
+            background = ShellTheme.pillDrawable(density, palette.handleBar)
+        }
+        sheetModal.addView(handleBar, LinearLayout.LayoutParams(dp(34), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(10)
+        })
+
+        val sheetHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            setPadding(dp(24), dp(10), dp(24), dp(10))
+        }
+        val sheetTitleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sheetTitleView = TextView(this).apply {
+            text = "공공 Wi-Fi 목록"
+            textSize = 17f
+            setTextColor(palette.textPrimary)
+            setTypeface(null, Typeface.BOLD)
+        }
+        sheetMetaView = TextView(this).apply {
+            text = "불러오는 중..."
+            textSize = 12.5f
+            setTextColor(palette.textMuted)
+        }
+        sheetTitleCol.addView(sheetTitleView)
+        sheetTitleCol.addView(sheetMetaView, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(2) })
+        sheetHeader.addView(sheetTitleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(12)
+        })
+
+        val closeSheetBtn = TextView(this).apply {
+            text = "닫기 ▼"
+            textSize = 12.5f
+            setTextColor(palette.textSecondary)
+            setTypeface(null, Typeface.BOLD)
+            minimumHeight = dp(38)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = ShellTheme.pillDrawable(density, palette.chipSurface)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { setSheetExpanded(false) }
+        }
+        ShellTheme.attachTactileSpring(closeSheetBtn, 0.94f)
+        sheetHeader.addView(closeSheetBtn)
+        sheetModal.addView(sheetHeader)
+
+        // Blocker 1 Bulk Toggle Card inside Bottom Sheet
         val openRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(56)
             setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = OneUiTokens.roundedSurface(
-                density = density,
-                fillColor = OneUiTokens.SURFACE_CARD,
-                radiusDp = 16f
-            )
+            background = ShellTheme.roundedSurface(density, palette.cardSurface, radiusDp = 16f)
         }
         val openTextCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val openTitle = TextView(this).apply {
+        openTextCol.addView(TextView(this).apply {
             text = "비밀번호 없는 Wi-Fi 포함"
             textSize = 14f
-            setTextColor(OneUiTokens.TEXT_PRIMARY)
+            setTextColor(palette.textPrimary)
             setTypeface(null, Typeface.BOLD)
-        }
-        val openSub = TextView(this).apply {
+        })
+        openTextCol.addView(TextView(this).apply {
             text = "끄면 비밀번호·보안 인증 Wi-Fi만 자동 연결해요"
             textSize = 12f
-            setTextColor(OneUiTokens.TEXT_MUTED)
-        }
-        openTextCol.addView(openTitle)
-        openTextCol.addView(openSub, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(2) })
+            setTextColor(palette.textMuted)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(2)
+        })
         openRow.addView(openTextCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginEnd = dp(12)
         })
-
         sheetOpenSwitch = Switch(this).apply {
             isChecked = !excludeOpenWifi
             minimumHeight = dp(48)
@@ -556,7 +548,7 @@ class V1HomeActivity : Activity() {
             }
         }
         openRow.addView(sheetOpenSwitch)
-        sheetBody.addView(openRow, LinearLayout.LayoutParams(
+        sheetModal.addView(openRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply {
@@ -565,27 +557,27 @@ class V1HomeActivity : Activity() {
             bottomMargin = dp(10)
         })
 
-        // Reset Exclusions button (only shown when user has excluded items)
+        // Reset Exclusions button
         sheetResetBtn = TextView(this).apply {
             text = "제외 설정 초기화 (전체 다시 켜기)"
             textSize = 13f
-            setTextColor(OneUiTokens.ACCENT_SCAN)
+            setTextColor(palette.accentBlue)
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             minimumHeight = dp(44)
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = OneUiTokens.roundedSurface(
-                density = density,
-                fillColor = OneUiTokens.tintedFill(OneUiTokens.ACCENT_BLUE, 0x24),
+            background = ShellTheme.roundedSurface(
+                density,
+                ShellTheme.tintedFill(palette.accentBlue, 0x1E),
                 radiusDp = 12f
             )
             visibility = View.GONE
-            setOnClickListener {
-                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                resetAllExclusions()
-            }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { resetAllExclusions() }
         }
-        sheetBody.addView(sheetResetBtn, LinearLayout.LayoutParams(
+        ShellTheme.attachTactileSpring(sheetResetBtn, 0.97f)
+        sheetModal.addView(sheetResetBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply {
@@ -594,7 +586,7 @@ class V1HomeActivity : Activity() {
             bottomMargin = dp(10)
         })
 
-        // Filter Chips
+        // Category-Agnostic Dynamic Filter Chips
         val filterScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             setPadding(dp(24), 0, dp(24), dp(10))
@@ -602,82 +594,98 @@ class V1HomeActivity : Activity() {
         }
         filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         filterScroll.addView(filterRow)
-        sheetBody.addView(filterScroll)
+        sheetModal.addView(filterScroll)
 
-        // Profile List
+        // Profile Cards List
         val listScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             clipToPadding = false
         }
         profileListContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(2), dp(24), dp(24))
+            setPadding(dp(24), dp(2), dp(24), dp(28))
         }
         listScroll.addView(profileListContainer)
-        sheetBody.addView(listScroll, LinearLayout.LayoutParams(
+        sheetModal.addView(listScroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             0,
             1f
         ))
 
-        sheetContainer.addView(sheetBody, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            0,
-            1f
-        ))
+        rootContainer.addView(
+            sheetModal,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                modalH,
+                Gravity.BOTTOM
+            )
+        )
 
-        rootContainer.addView(sheetContainer, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM
-        ))
-
-        // Insets (S24+ Status Bar & Gesture Navigation Safe)
+        // System Bars Inset Safe Padding (Galaxy S24+ status bar & gesture nav bar)
         rootContainer.setOnApplyWindowInsetsListener { _, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars())
             topInsetPx = bars.top
             bottomInsetPx = bars.bottom
-            topBar.setPadding(dp(24), topInsetPx + dp(12), dp(24), dp(10))
-            applySheetGeometry()
-            updateHomeScrollBottomPadding()
+            topBar.setPadding(dp(20), topInsetPx + dp(12), dp(20), dp(10))
+            controlDeck.setPadding(dp(24), dp(22), dp(24), bottomInsetPx + dp(14))
+            sheetModal.setPadding(0, 0, 0, bottomInsetPx)
             insets
         }
 
-        renderFilterChips()
+        renderDynamicFilterChips()
     }
 
-    private fun updateHomeScrollBottomPadding() {
-        val dockH = if (collapsedSheetHeightPx > 0) collapsedSheetHeightPx else (dp(88) + bottomInsetPx)
-        homeScroll.setPadding(0, 0, 0, dockH + dp(16))
-    }
-
-    private fun applySheetGeometry() {
-        val lp = sheetContainer.layoutParams as FrameLayout.LayoutParams
-        val screenH = resources.displayMetrics.heightPixels
-        if (sheetExpanded) {
-            lp.height = (screenH * 0.78f).toInt().coerceAtLeast(dp(420))
-            sheetContainer.setPadding(0, 0, 0, bottomInsetPx)
-            sheetBody.visibility = View.VISIBLE
-            sheetScrim.visibility = View.VISIBLE
-            sheetChevronView.text = "닫기 ▼"
-        } else {
-            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
-            sheetContainer.setPadding(0, 0, 0, bottomInsetPx + dp(8))
-            sheetBody.visibility = View.GONE
-            sheetScrim.visibility = View.GONE
-            sheetChevronView.text = "열기 ▲"
-        }
-        sheetContainer.layoutParams = lp
-    }
-
+    /**
+     * Smooth 260ms Bottom Sheet Slide-Up / Slide-Down + Scrim Fade (Motion #2).
+     */
     private fun setSheetExpanded(expanded: Boolean) {
         if (sheetExpanded == expanded) return
         sheetExpanded = expanded
-        applySheetGeometry()
+
+        val slideDist = (resources.displayMetrics.heightPixels * 0.82f)
         if (expanded) {
             syncSheetSwitchState()
             refreshNearbySignals()
+            renderDynamicFilterChips()
             renderProfileCards()
+
+            sheetScrim.animate().cancel()
+            sheetModal.animate().cancel()
+
+            sheetScrim.visibility = View.VISIBLE
+            sheetScrim.alpha = 0f
+            sheetScrim.animate().alpha(1f).setDuration(240L).start()
+
+            sheetModal.visibility = View.VISIBLE
+            sheetModal.translationY = slideDist
+            sheetModal.animate()
+                .translationY(0f)
+                .setDuration(260L)
+                .setInterpolator(DecelerateInterpolator(1.6f))
+                .setListener(null)
+                .start()
+        } else {
+            sheetScrim.animate().cancel()
+            sheetModal.animate().cancel()
+
+            sheetScrim.animate()
+                .alpha(0f)
+                .setDuration(210L)
+                .setListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (!sheetExpanded) sheetScrim.visibility = View.GONE
+                    }
+                }).start()
+
+            sheetModal.animate()
+                .translationY(slideDist)
+                .setDuration(230L)
+                .setInterpolator(DecelerateInterpolator())
+                .setListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (!sheetExpanded) sheetModal.visibility = View.GONE
+                    }
+                }).start()
         }
     }
 
@@ -885,79 +893,84 @@ class V1HomeActivity : Activity() {
         val density = resources.displayMetrics.density
         val preset = SkinMatchResolver.resolveSkin(snap.rawSsid)
         val pausedVisual = !autoArmEnabled && !snap.isConnected
-        val accent = OneUiTokens.stateAccent(snap.visualState, masterPaused = pausedVisual)
+        val accent = ShellTheme.stateAccent(palette, snap.visualState, pausedVisual)
 
-        surfaceBackdrop.setStateTint(
+        stageView.updateStage(
+            venueId = preset.id,
             state = snap.visualState,
-            masterPaused = pausedVisual,
-            wifiEnabled = snap.wifiEnabled,
-            animate = true
-        )
-        statusIconView.setVisualState(
-            state = snap.visualState,
+            isDark = palette.isDark,
             masterPaused = pausedVisual,
             animate = true
         )
 
         venueIconView.setVenue(preset.id, accent)
-        venueLabelView.text = OneUiTokens.cleanVenueLabel(preset.id, SkinMatchResolver.safeLabel(preset))
+        venueLabelView.text = ShellTheme.cleanVenueLabel(preset.id, SkinMatchResolver.safeLabel(preset))
+
+        // Style Status Pill
+        (statusDotView.background as? GradientDrawable)?.setColor(accent)
+        statusBadgePill.background = ShellTheme.pillDrawable(density, ShellTheme.tintedFill(accent, 0x1E))
+        statusBadgeText.setTextColor(accent)
 
         when (snap.visualState) {
             ConnectionVisualState.IDLE -> {
-                stateTitleView.text = when {
+                statusBadgeText.text = when {
                     !snap.wifiEnabled -> "Wi-Fi 꺼짐"
                     !autoArmEnabled -> "자동 연결 일시 중지"
-                    snap.osSuggestionCount > 0 -> "자동 연결 대기 ${snap.osSuggestionCount}곳"
+                    snap.osSuggestionCount > 0 -> "자동 연결 대기 중"
                     else -> "자동 연결 준비"
                 }
-                stateSubView.text = snap.statusHint ?: when {
+                heroTitleView.text = when {
+                    !snap.wifiEnabled -> "Wi-Fi가 꺼져 있어요"
+                    !autoArmEnabled -> "자동 연결 일시 중지"
+                    snap.osSuggestionCount > 0 -> "공공 Wi-Fi ${snap.osSuggestionCount}곳 대기"
+                    else -> "자동 연결을 켜 보세요"
+                }
+                heroSubView.text = snap.statusHint ?: when {
                     !snap.wifiEnabled -> "Wi-Fi를 켜면 근처 공공 Wi-Fi에 자동 연결돼요"
                     !autoArmEnabled -> "아래 버튼을 눌러 자동 연결을 다시 켜세요"
                     snap.osSuggestionCount > 0 -> "앱을 닫아도 근처에 가면 알아서 연결돼요"
                     else -> "아래 버튼을 눌러 자동 연결을 시작하세요"
                 }
-                val btnFill = when {
-                    !snap.wifiEnabled -> OneUiTokens.SURFACE_CHIP
-                    !autoArmEnabled -> OneUiTokens.ACCENT_BLUE
-                    snap.osSuggestionCount > 0 -> OneUiTokens.SURFACE_CHIP
-                    else -> OneUiTokens.ACCENT_BLUE
-                }
+                val isPrimaryEmphasis = !autoArmEnabled || (snap.wifiEnabled && snap.osSuggestionCount == 0)
                 primaryActionBtn.text = when {
                     !snap.wifiEnabled -> "Wi-Fi 켜기"
                     !autoArmEnabled -> "자동 연결 다시 켜기"
                     snap.osSuggestionCount > 0 -> "자동 연결 일시 중지"
                     else -> "자동 연결 켜기"
                 }
-                primaryActionBtn.background = OneUiTokens.roundedSurface(density, fillColor = btnFill, radiusDp = 16f)
+                stylePrimaryButton(density, emphasized = isPrimaryEmphasis)
             }
             ConnectionVisualState.SCANNING -> {
-                stateTitleView.text = "주변 Wi-Fi 찾는 중"
-                stateSubView.text = snap.statusHint ?: "자동 연결 대기 목록을 확인하고 있어요"
+                statusBadgeText.text = "주변 Wi-Fi 찾는 중"
+                heroTitleView.text = "자동 연결 준비 중"
+                heroSubView.text = snap.statusHint ?: "대기 목록을 확인하고 있어요"
                 primaryActionBtn.text = "자동 연결 일시 중지"
-                primaryActionBtn.background = OneUiTokens.roundedSurface(density, fillColor = OneUiTokens.SURFACE_CHIP, radiusDp = 16f)
+                stylePrimaryButton(density, emphasized = false)
             }
             ConnectionVisualState.SECURE_CONNECTED -> {
                 val ssidLabel = snap.displaySsid ?: "보안 Wi-Fi"
                 val sec = WifiConnectionController.securityLabel(snap.securityType)
                 val sig = WifiConnectionController.signalLabel(snap.rssiDbm)
-                stateTitleView.text = "안전하게 연결됨"
-                stateSubView.text = snap.statusHint
-                    ?: listOfNotNull(ssidLabel, sec, sig.takeIf { it.isNotBlank() }).joinToString(" · ")
+                statusBadgeText.text = "안전하게 연결됨"
+                heroTitleView.text = ssidLabel
+                heroSubView.text = snap.statusHint
+                    ?: listOfNotNull(sec, sig.takeIf { it.isNotBlank() }).joinToString(" · ")
                 primaryActionBtn.text = "연결 끊기"
-                primaryActionBtn.background = OneUiTokens.roundedSurface(density, fillColor = OneUiTokens.SURFACE_CHIP, radiusDp = 16f)
+                stylePrimaryButton(density, emphasized = false)
             }
             ConnectionVisualState.OPEN_WARNING -> {
                 val ssidLabel = snap.displaySsid ?: "개방형 Wi-Fi"
                 val sig = WifiConnectionController.signalLabel(snap.rssiDbm)
-                stateTitleView.text = "비밀번호 없음 · 주의"
-                stateSubView.text = snap.statusHint
-                    ?: listOfNotNull(ssidLabel, "보안 약함 · 민감 정보 주의", sig.takeIf { it.isNotBlank() }).joinToString(" · ")
+                statusBadgeText.text = "비밀번호 없음 · 주의"
+                heroTitleView.text = ssidLabel
+                heroSubView.text = snap.statusHint
+                    ?: listOfNotNull("보안 약함 · 민감 정보 주의", sig.takeIf { it.isNotBlank() }).joinToString(" · ")
                 primaryActionBtn.text = "연결 끊기"
-                primaryActionBtn.background = OneUiTokens.roundedSurface(density, fillColor = OneUiTokens.SURFACE_CHIP, radiusDp = 16f)
+                stylePrimaryButton(density, emphasized = false)
             }
         }
 
-        // Contextual Secondary Button (Permission or Blocker 1 Escape Hatch)
+        // Contextual Secondary Escape Hatch / Permission Action
         val connectedManaged = if (snap.isConnected && snap.isManagedSuggestionActive) {
             findConnectedManagedProfile(snap)
         } else null
@@ -968,9 +981,9 @@ class V1HomeActivity : Activity() {
         when {
             Build.VERSION.SDK_INT >= 33 && !controller.hasNearbyPermission() -> {
                 secondaryActionBtn.visibility = View.VISIBLE
-                secondaryActionBtn.setTextColor(OneUiTokens.ACCENT_SCAN)
-                secondaryActionBtn.background = OneUiTokens.roundedSurface(
-                    density, OneUiTokens.tintedFill(OneUiTokens.ACCENT_BLUE, 0x24), 14f
+                secondaryActionBtn.setTextColor(palette.accentBlue)
+                secondaryActionBtn.background = ShellTheme.roundedSurface(
+                    density, ShellTheme.tintedFill(palette.accentBlue, 0x1C), 12f
                 )
                 secondaryActionBtn.text = "근처 Wi-Fi 권한 허용하기"
                 secondaryActionBtn.setOnClickListener {
@@ -980,22 +993,17 @@ class V1HomeActivity : Activity() {
             }
             connectedManaged != null || connectedIsTemp -> {
                 secondaryActionBtn.visibility = View.VISIBLE
-                secondaryActionBtn.setTextColor(0xFFFCD34D.toInt())
-                secondaryActionBtn.background = OneUiTokens.roundedSurface(
-                    density, OneUiTokens.tintedFill(OneUiTokens.ACCENT_WARN, 0x24), 14f
+                secondaryActionBtn.setTextColor(palette.accentWarn)
+                secondaryActionBtn.background = ShellTheme.roundedSurface(
+                    density, ShellTheme.tintedFill(palette.accentWarn, 0x1E), 12f
                 )
                 secondaryActionBtn.text = "이 Wi-Fi 자동 연결 끄기 (${snap.displaySsid})"
-                secondaryActionBtn.setOnClickListener {
-                    it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    excludeCurrentManagedWifi(snap)
-                }
+                secondaryActionBtn.setOnClickListener { excludeCurrentManagedWifi(snap) }
             }
             snap.ssidMasked && !controller.hasLocationPermission() -> {
                 secondaryActionBtn.visibility = View.VISIBLE
-                secondaryActionBtn.setTextColor(OneUiTokens.TEXT_SECONDARY)
-                secondaryActionBtn.background = OneUiTokens.roundedSurface(
-                    density, OneUiTokens.SURFACE_CHIP, 14f
-                )
+                secondaryActionBtn.setTextColor(palette.textSecondary)
+                secondaryActionBtn.background = ShellTheme.roundedSurface(density, palette.cardSurface, 12f)
                 secondaryActionBtn.text = "위치 권한 허용해 Wi-Fi 이름 표시"
                 secondaryActionBtn.setOnClickListener {
                     requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), REQ_LOCATION)
@@ -1010,6 +1018,16 @@ class V1HomeActivity : Activity() {
         updateSummaries()
     }
 
+    private fun stylePrimaryButton(density: Float, emphasized: Boolean) {
+        if (emphasized) {
+            primaryActionBtn.setTextColor(0xFFFFFFFF.toInt())
+            primaryActionBtn.background = ShellTheme.roundedSurface(density, palette.accentBlue, radiusDp = 16f)
+        } else {
+            primaryActionBtn.setTextColor(palette.textPrimary)
+            primaryActionBtn.background = ShellTheme.roundedSurface(density, palette.secondaryBtnBg, radiusDp = 16f)
+        }
+    }
+
     private fun updateSummaries() {
         val snap = lastSnapshot
         val osCount = snap?.osSuggestionCount ?: controller.readOsSuggestionLedger().count
@@ -1019,52 +1037,90 @@ class V1HomeActivity : Activity() {
         }
 
         if (profiles.isEmpty()) {
-            summarySubView.text = "목록을 불러오고 있어요"
+            dockSubView.text = "목록을 불러오고 있어요"
             sheetMetaView.text = "불러오는 중..."
             return
         }
 
         val summary = controller.evaluateEligibility(profiles, optOutCandidateIds(), localDomainsMap())
-        val modePrefix = if (excludeOpenWifi) "보안 Wi-Fi만 사용 · " else ""
+        val modePrefix = if (excludeOpenWifi) "보안만 · " else ""
+        val nearbyPrefix = if (nearbyMatched > 0) "근처 ${nearbyMatched}곳 · " else ""
 
-        summaryTitleView.text = if (!autoArmEnabled) {
-            "자동 연결 일시 중지됨"
-        } else {
-            "자동 연결 대기 ${osCount}곳"
-        }
-        summarySubView.text = "${modePrefix}바로 연결 가능 ${summary.eligible.size}곳 · 보안 주소 필요 ${summary.missingDomainEap.size}곳"
+        dockTitleView.text = "공공 Wi-Fi (${osCount}/${profiles.size})"
+        dockSubView.text = "${nearbyPrefix}${modePrefix}바로 연결 ${summary.eligible.size}곳 · 보안 주소 필요 ${summary.missingDomainEap.size}곳"
 
-        val metaParts = mutableListOf<String>()
-        if (nearbyMatched > 0) metaParts.add("근처 ${nearbyMatched}곳")
-        metaParts.add(if (autoArmEnabled) "${osCount}곳 켜짐" else "일시 중지")
-        metaParts.add("전체 ${profiles.size}곳")
         sheetTitleView.text = "공공 Wi-Fi (${osCount}/${profiles.size})"
-        sheetMetaView.text = metaParts.joinToString(" · ")
+        sheetMetaView.text = "${modePrefix}바로 연결 ${summary.eligible.size}곳 · 보안 주소 필요 ${summary.missingDomainEap.size}곳"
         sheetResetBtn.visibility = if (excludedIds.isNotEmpty() || excludeOpenWifi) View.VISIBLE else View.GONE
     }
 
-    private fun renderFilterChips() {
+    /**
+     * Category-agnostic filter chips: automatically reflects whatever categories exist in profiles.json
+     * so future Phase 3 DB expansion needs zero UI layout rewrites.
+     */
+    private fun buildDynamicFilterPairs(): List<Pair<String, String>> {
+        val out = mutableListOf(
+            FILTER_ALL to "전체",
+            FILTER_SECURE to "보안",
+            FILTER_OPEN to "개방"
+        )
+        val seenCats = LinkedHashSet<String>()
+        for (p in profiles) {
+            val cat = p.category.trim().lowercase()
+            if (cat.isNotEmpty()) seenCats.add(cat)
+        }
+        for (cat in seenCats) {
+            val label = when (cat) {
+                "transit" -> "교통"
+                "public", "municipal" -> "공공"
+                "brand", "cafe" -> "매장 · 카페"
+                "airport" -> "공항"
+                "medical", "campus" -> "병원 · 학교"
+                else -> cat
+            }
+            val key = "cat:$label"
+            if (out.none { it.first == key }) {
+                out.add(key to label)
+            }
+        }
+        out.add(FILTER_OFF to "꺼둠")
+        return out
+    }
+
+    private fun categoryGroupLabel(rawCategory: String): String = when (rawCategory.trim().lowercase()) {
+        "transit" -> "교통"
+        "public", "municipal" -> "공공"
+        "brand", "cafe" -> "매장 · 카페"
+        "airport" -> "공항"
+        "medical", "campus" -> "병원 · 학교"
+        else -> rawCategory.trim().lowercase()
+    }
+
+    private fun renderDynamicFilterChips() {
         val density = resources.displayMetrics.density
         filterRow.removeAllViews()
-        val filters = listOf("전체", "보안", "개방", "교통", "공공", "매장", "꺼둠")
-        for (name in filters) {
-            val active = name == activeFilter
+        val pairs = buildDynamicFilterPairs()
+        if (pairs.none { it.first == activeFilterKey }) {
+            activeFilterKey = FILTER_ALL
+        }
+        for ((key, label) in pairs) {
+            val active = key == activeFilterKey
             val chip = TextView(this).apply {
-                text = name
+                text = label
                 textSize = 13f
                 setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
-                setTextColor(if (active) OneUiTokens.TEXT_PRIMARY else OneUiTokens.TEXT_MUTED)
+                setTextColor(if (active) 0xFFFFFFFF.toInt() else palette.textSecondary)
                 minimumHeight = dp(40)
                 gravity = Gravity.CENTER
                 setPadding(dp(14), dp(8), dp(14), dp(8))
-                background = OneUiTokens.pillDrawable(
+                background = ShellTheme.pillDrawable(
                     density = density,
-                    fillColor = if (active) OneUiTokens.ACCENT_BLUE else OneUiTokens.SURFACE_CHIP
+                    fillColor = if (active) palette.accentBlue else palette.chipSurface
                 )
                 setOnClickListener {
                     it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    activeFilter = name
-                    renderFilterChips()
+                    activeFilterKey = key
+                    renderDynamicFilterChips()
                     renderProfileCards()
                 }
             }
@@ -1085,13 +1141,15 @@ class V1HomeActivity : Activity() {
 
         val filtered = profiles.filter { p ->
             val isOff = excludedIds.contains(p.id) || (excludeOpenWifi && p.authType == "OPEN")
-            when (activeFilter) {
-                "보안" -> p.authType != "OPEN"
-                "개방" -> p.authType == "OPEN"
-                "교통" -> p.category == "transit"
-                "공공" -> p.category == "public" || p.category == "municipal"
-                "매장" -> p.category == "brand"
-                "꺼둠" -> isOff
+            when {
+                activeFilterKey == FILTER_ALL -> true
+                activeFilterKey == FILTER_SECURE -> p.authType != "OPEN"
+                activeFilterKey == FILTER_OPEN -> p.authType == "OPEN"
+                activeFilterKey == FILTER_OFF -> isOff
+                activeFilterKey.startsWith("cat:") -> {
+                    val targetLabel = activeFilterKey.removePrefix("cat:")
+                    categoryGroupLabel(p.category) == targetLabel
+                }
                 else -> true
             }
         }.sortedWith(
@@ -1106,9 +1164,9 @@ class V1HomeActivity : Activity() {
 
         if (filtered.isEmpty()) {
             val empty = TextView(this).apply {
-                text = if (activeFilter == "꺼둠") "꺼 둔 공공 Wi-Fi가 없어요." else "표시할 Wi-Fi가 없어요."
+                text = if (activeFilterKey == FILTER_OFF) "꺼 둔 공공 Wi-Fi가 없어요." else "표시할 Wi-Fi가 없어요."
                 textSize = 14f
-                setTextColor(OneUiTokens.TEXT_MUTED)
+                setTextColor(palette.textMuted)
                 setPadding(0, dp(28), 0, dp(28))
                 gravity = Gravity.CENTER
             }
@@ -1128,11 +1186,7 @@ class V1HomeActivity : Activity() {
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = OneUiTokens.roundedSurface(
-                    density = density,
-                    fillColor = OneUiTokens.SURFACE_CARD,
-                    radiusDp = 16f
-                )
+                background = ShellTheme.roundedSurface(density, palette.cardSurface, radiusDp = 16f)
             }
 
             val topRow = LinearLayout(this).apply {
@@ -1144,7 +1198,7 @@ class V1HomeActivity : Activity() {
             val ssidView = TextView(this).apply {
                 text = p.ssid
                 textSize = 15f
-                setTextColor(if (isEnabledNow) OneUiTokens.TEXT_PRIMARY else OneUiTokens.TEXT_MUTED)
+                setTextColor(if (isEnabledNow) palette.textPrimary else palette.textMuted)
                 setTypeface(null, Typeface.BOLD)
                 setSingleLine(true)
                 ellipsize = TextUtils.TruncateAt.END
@@ -1152,7 +1206,7 @@ class V1HomeActivity : Activity() {
             val subView = TextView(this).apply {
                 text = "${p.displayName} · ${p.provider}"
                 textSize = 12f
-                setTextColor(OneUiTokens.TEXT_MUTED)
+                setTextColor(palette.textMuted)
                 setSingleLine(true)
                 ellipsize = TextUtils.TruncateAt.END
             }
@@ -1185,24 +1239,23 @@ class V1HomeActivity : Activity() {
             topRow.addView(sw)
             card.addView(topRow)
 
-            // Calm Badge Row (no bright borders)
             val badgeRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
             val (badgeText, badgeColor) = when {
-                blockedByOpenToggle -> "개방형 일괄 제외" to OneUiTokens.TEXT_MUTED
-                excludedIds.contains(p.id) -> "꺼짐" to OneUiTokens.TEXT_MUTED
-                p.authType == "OPEN" -> "비밀번호 없음 · 주의" to OneUiTokens.ACCENT_WARN
-                p.authType == "WPA2_PSK" -> "보안 Wi-Fi" to OneUiTokens.ACCENT_SECURE
-                needsDomain -> "보안 주소 입력 필요" to OneUiTokens.ACCENT_WARN
-                else -> "보안 연결 준비됨" to OneUiTokens.ACCENT_SECURE
+                blockedByOpenToggle -> "개방형 일괄 제외" to palette.textMuted
+                excludedIds.contains(p.id) -> "꺼짐" to palette.textMuted
+                p.authType == "OPEN" -> "비밀번호 없음 · 주의" to palette.accentWarn
+                p.authType == "WPA2_PSK" -> "보안 Wi-Fi" to palette.accentSecure
+                needsDomain -> "보안 주소 입력 필요" to palette.accentWarn
+                else -> "보안 연결 준비됨" to palette.accentSecure
             }
             badgeRow.addView(makeCalmBadge(badgeText, badgeColor))
 
             if (armedInOs && isEnabledNow && autoArmEnabled) {
                 badgeRow.addView(
-                    makeCalmBadge("자동 연결 켜짐", OneUiTokens.ACCENT_SECURE),
+                    makeCalmBadge("자동 연결 켜짐", palette.accentSecure),
                     LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1211,7 +1264,7 @@ class V1HomeActivity : Activity() {
             }
             if (rssi != null) {
                 badgeRow.addView(
-                    makeCalmBadge("근처 있음", OneUiTokens.ACCENT_SCAN),
+                    makeCalmBadge("근처 있음", palette.accentBlue),
                     LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1223,7 +1276,6 @@ class V1HomeActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(6) })
 
-            // EAP Security Domain Helper (for Tier 3 EAP profiles)
             if (p.authType == "EAP_PEAP" && p.tier == 3) {
                 val actionRow = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -1232,14 +1284,14 @@ class V1HomeActivity : Activity() {
                 val domainBtn = TextView(this).apply {
                     text = if (needsDomain) "보안 주소 입력" else "주소: ${localDomain.orEmpty()}"
                     textSize = 12f
-                    setTextColor(OneUiTokens.ACCENT_SCAN)
+                    setTextColor(palette.accentBlue)
                     setTypeface(null, Typeface.BOLD)
                     minimumHeight = dp(38)
                     gravity = Gravity.CENTER
                     setPadding(dp(12), dp(6), dp(12), dp(6))
-                    background = OneUiTokens.pillDrawable(
+                    background = ShellTheme.pillDrawable(
                         density,
-                        fillColor = OneUiTokens.tintedFill(OneUiTokens.ACCENT_BLUE, 0x24)
+                        ShellTheme.tintedFill(palette.accentBlue, 0x1E)
                     )
                     setOnClickListener {
                         showDomainInputDialog(p) {
@@ -1251,11 +1303,11 @@ class V1HomeActivity : Activity() {
                 val copyBtn = TextView(this).apply {
                     text = "접속 정보 복사"
                     textSize = 12f
-                    setTextColor(OneUiTokens.TEXT_SECONDARY)
+                    setTextColor(palette.textSecondary)
                     minimumHeight = dp(38)
                     gravity = Gravity.CENTER
                     setPadding(dp(12), dp(6), dp(12), dp(6))
-                    background = OneUiTokens.pillDrawable(density, fillColor = OneUiTokens.SURFACE_CHIP)
+                    background = ShellTheme.pillDrawable(density, palette.chipSurface)
                     setOnClickListener {
                         val payload = "SSID: ${p.ssid}\nID: ${p.identity.orEmpty()}\nPW: ${p.effectivePassword().orEmpty()}"
                         val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
@@ -1289,18 +1341,15 @@ class V1HomeActivity : Activity() {
             setTextColor(color)
             setTypeface(null, Typeface.BOLD)
             setPadding(dp(9), dp(4), dp(9), dp(4))
-            background = OneUiTokens.pillDrawable(
-                density = density,
-                fillColor = OneUiTokens.tintedFill(color, 0x22)
-            )
+            background = ShellTheme.pillDrawable(density, ShellTheme.tintedFill(color, 0x1E))
         }
     }
 
     /**
-     * Clean One UI Settings Dialog:
-     * - Guaranteed ScrollView + bottom inset padding + 84% max height (zero clipping of last button).
-     * - Zero colorful venue border buttons.
-     * - All developer tools collapsed under 1 expandable "개발자 도구" row at the bottom.
+     * Clean Adaptive Settings Sheet:
+     * - Rounded opaque surface synced with Light/Dark mode.
+     * - Guaranteed ScrollView + bottom inset padding + 84% height cap (zero clipping).
+     * - Developer Tools collapsed under 1 expandable row at bottom.
      */
     private fun openSettingsSheet() {
         val density = resources.displayMetrics.density
@@ -1308,12 +1357,11 @@ class V1HomeActivity : Activity() {
 
         val outerWrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(OneUiTokens.SURFACE_DIALOG)
+            background = ShellTheme.roundedSurface(density, palette.deckSurface, radiusDp = 24f)
         }
 
         var dialogRef: AlertDialog? = null
 
-        // Fixed Top Header
         val headerBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1323,18 +1371,18 @@ class V1HomeActivity : Activity() {
         val titleView = TextView(this).apply {
             text = "설정"
             textSize = 18f
-            setTextColor(OneUiTokens.TEXT_PRIMARY)
+            setTextColor(palette.textPrimary)
             setTypeface(null, Typeface.BOLD)
         }
         val closeBtn = TextView(this).apply {
             text = "닫기"
             textSize = 13f
-            setTextColor(OneUiTokens.TEXT_SECONDARY)
+            setTextColor(palette.textSecondary)
             setTypeface(null, Typeface.BOLD)
             minimumHeight = dp(40)
             gravity = Gravity.CENTER
             setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = OneUiTokens.pillDrawable(density, fillColor = OneUiTokens.SURFACE_CHIP)
+            background = ShellTheme.pillDrawable(density, palette.chipSurface)
             setOnClickListener { dialogRef?.dismiss() }
         }
         headerBar.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -1347,10 +1395,10 @@ class V1HomeActivity : Activity() {
         }
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(6), dp(20), bottomInsetPx + dp(36))
+            setPadding(dp(20), dp(6), dp(20), bottomInsetPx + dp(32))
         }
 
-        // Group 1: Auto-connect Basics
+        // Group 1: Auto-connect
         body.addView(makeSectionLabel("자동 연결"))
         val basicGroup = makeGroupedCard(density)
 
@@ -1364,13 +1412,13 @@ class V1HomeActivity : Activity() {
         openCol.addView(TextView(this).apply {
             text = "비밀번호 없는 Wi-Fi 포함"
             textSize = 14f
-            setTextColor(OneUiTokens.TEXT_PRIMARY)
+            setTextColor(palette.textPrimary)
             setTypeface(null, Typeface.BOLD)
         })
         openCol.addView(TextView(this).apply {
             text = "끄면 암호화된 보안 Wi-Fi만 자동 연결"
             textSize = 12f
-            setTextColor(OneUiTokens.TEXT_MUTED)
+            setTextColor(palette.textMuted)
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(2)
         })
@@ -1434,7 +1482,7 @@ class V1HomeActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(16) })
 
-        // Group 3: Collapsed Developer Tools (1 expandable accordion menu at the very bottom)
+        // Group 3: Collapsed Developer Tools
         val devGroup = makeGroupedCard(density)
         var devExpanded = false
 
@@ -1453,13 +1501,13 @@ class V1HomeActivity : Activity() {
         val devTitle = TextView(this).apply {
             text = "개발자 도구"
             textSize = 14f
-            setTextColor(OneUiTokens.TEXT_SECONDARY)
+            setTextColor(palette.textSecondary)
             setTypeface(null, Typeface.BOLD)
         }
         val devArrow = TextView(this).apply {
             text = "열기 ▸"
             textSize = 12f
-            setTextColor(OneUiTokens.TEXT_MUTED)
+            setTextColor(palette.textMuted)
         }
         devHeaderRow.addView(devTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         devHeaderRow.addView(devArrow)
@@ -1506,15 +1554,15 @@ class V1HomeActivity : Activity() {
             .create()
         dialogRef = dlg
         dlg.show()
-        // Cap dialog height to 84% of screen so ScrollView always scrolls cleanly without clipping
+        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dlg.window?.setLayout(
-            (resources.displayMetrics.widthPixels * 0.94f).toInt(),
+            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
         outerWrap.post {
             if (outerWrap.height > maxDialogH) {
                 dlg.window?.setLayout(
-                    (resources.displayMetrics.widthPixels * 0.94f).toInt(),
+                    (resources.displayMetrics.widthPixels * 0.92f).toInt(),
                     maxDialogH
                 )
             }
@@ -1525,7 +1573,7 @@ class V1HomeActivity : Activity() {
         return TextView(this).apply {
             this.text = text
             textSize = 12.5f
-            setTextColor(OneUiTokens.TEXT_MUTED)
+            setTextColor(palette.textMuted)
             setTypeface(null, Typeface.BOLD)
             setPadding(dp(6), 0, dp(6), dp(8))
         }
@@ -1534,17 +1582,13 @@ class V1HomeActivity : Activity() {
     private fun makeGroupedCard(density: Float): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = OneUiTokens.roundedSurface(
-                density = density,
-                fillColor = OneUiTokens.SURFACE_CARD,
-                radiusDp = 18f
-            )
+            background = ShellTheme.roundedSurface(density, palette.cardSurface, radiusDp = 18f)
         }
     }
 
     private fun makeDivider(): View {
         return View(this).apply {
-            setBackgroundColor(OneUiTokens.DIVIDER_HAIRLINE)
+            setBackgroundColor(palette.divider)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 dp(1).coerceAtLeast(1)
@@ -1566,13 +1610,13 @@ class V1HomeActivity : Activity() {
             addView(TextView(this@V1HomeActivity).apply {
                 text = title
                 textSize = 14.5f
-                setTextColor(OneUiTokens.TEXT_PRIMARY)
+                setTextColor(palette.textPrimary)
                 setTypeface(null, Typeface.BOLD)
             })
             addView(TextView(this@V1HomeActivity).apply {
                 text = subtitle
                 textSize = 12f
-                setTextColor(OneUiTokens.TEXT_MUTED)
+                setTextColor(palette.textMuted)
             }, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1597,9 +1641,9 @@ class V1HomeActivity : Activity() {
             val tv = TextView(this).apply {
                 text = report.formattedText
                 textSize = 12.5f
-                setTextColor(OneUiTokens.TEXT_PRIMARY)
+                setTextColor(palette.textPrimary)
                 setPadding(dp(18), dp(14), dp(18), dp(18))
-                setBackgroundColor(OneUiTokens.BG_CANVAS)
+                setBackgroundColor(palette.deckSurface)
                 setLineSpacing(0f, 1.35f)
                 setTextIsSelectable(true)
             }
@@ -1751,6 +1795,7 @@ class V1HomeActivity : Activity() {
                     dbVersion = loaded.json.optString("version")
                     persistOptOutState()
                     updateSummaries()
+                    renderDynamicFilterChips()
                     if (sheetExpanded) renderProfileCards()
                     lastSnapshot?.let { applyLiveSnapshot(it) }
 
@@ -1766,7 +1811,7 @@ class V1HomeActivity : Activity() {
                 }
             } catch (e: Throwable) {
                 runOnUiThread {
-                    summarySubView.text = "목록을 불러오지 못했어요: ${e.message}"
+                    dockSubView.text = "목록을 불러오지 못했어요: ${e.message}"
                 }
             }
         }.start()
@@ -1821,5 +1866,9 @@ class V1HomeActivity : Activity() {
         private const val KEY_AUTO_ARM_ENABLED = "auto_arm_enabled"
         private const val KEY_EXCLUDE_OPEN_WIFI = "exclude_open_wifi"
         private const val KEY_EXCLUDED_IDS = "excluded_profile_ids"
+        private const val FILTER_ALL = "all"
+        private const val FILTER_SECURE = "secure"
+        private const val FILTER_OPEN = "open"
+        private const val FILTER_OFF = "off"
     }
 }
