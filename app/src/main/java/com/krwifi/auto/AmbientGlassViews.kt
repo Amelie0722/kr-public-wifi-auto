@@ -274,7 +274,7 @@ object DioramaStageRegistry {
  * - Venue-matched minimalist luminous overlay (transit light trails / cafe steam curves / Wi-Fi ripples).
  * - Smooth 350ms crossfade between venues & automatic lifecycle pause when app goes to background.
  */
-class DioramaStageView(context: Context) : View(context) {
+class ShellDioramaStageView(context: Context) : View(context) {
     private val appContext = context.applicationContext
     private val density = resources.displayMetrics.density
     private val mainHandler = Handler(Looper.getMainLooper())

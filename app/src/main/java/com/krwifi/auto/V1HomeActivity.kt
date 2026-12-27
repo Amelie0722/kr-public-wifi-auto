@@ -71,7 +71,7 @@ class V1HomeActivity : Activity() {
 
     // Persistent Home Shell Views (55:45 Split)
     private lateinit var rootContainer: FrameLayout
-    private lateinit var stageView: DioramaStageView
+    private lateinit var stageView: ShellDioramaStageView
     private lateinit var topBar: LinearLayout
     private lateinit var venuePill: LinearLayout
     private lateinit var venueIconView: VenueSymbolIconView
@@ -187,7 +187,7 @@ class V1HomeActivity : Activity() {
 
         // Layer 1: Upper 55% Full-Bleed Diorama Stage (extends slightly behind deck top radius for seamless join)
         val stageHeightPx = (screenH * 0.60f).toInt().coerceAtLeast(dp(340))
-        stageView = DioramaStageView(this)
+        stageView = ShellDioramaStageView(this)
         rootContainer.addView(
             stageView,
             FrameLayout.LayoutParams(
