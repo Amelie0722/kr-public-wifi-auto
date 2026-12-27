@@ -123,6 +123,13 @@ class V1HomeActivity : Activity() {
             profiles.filter { it.verificationStatus == "needs_field_verification" && it.authType != "OPEN" }
                 .forEach { excludedIds.add(it.id) }
         }
+        if (!uiPrefs.getBoolean(KEY_MIGRATED_SEVEN_WIFI_DEFAULT_OFF_V1, false)) {
+            excludedIds.add(SEVEN_WIFI_PROFILE_ID)
+            uiPrefs.edit()
+                .putStringSet(KEY_EXCLUDED_IDS, excludedIds.toSet())
+                .putBoolean(KEY_MIGRATED_SEVEN_WIFI_DEFAULT_OFF_V1, true)
+                .apply()
+        }
         SkinMatchResolver.clearManualChipOverride()
 
         controller = WifiConnectionController(this) { msg ->
@@ -322,32 +329,6 @@ class V1HomeActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(4) })
-
-        portalGuideCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            background = ShellTheme.roundedSurface(density, palette.cardSurface, radiusDp = 16f)
-            visibility = if (!excludeOpenWifi) View.VISIBLE else View.GONE
-            addView(TextView(this@V1HomeActivity).apply {
-                text = "공공 Wi-Fi 로그인 화면이 안 뜰 때 (Galaxy 설정)"
-                textSize = 13f
-                setTextColor(palette.textPrimary)
-                setTypeface(null, Typeface.BOLD)
-            })
-            addView(TextView(this@V1HomeActivity).apply {
-                text = "1. 지능형 Wi-Fi > '모바일 데이터로 전환' 끄기\n2. 지능형 Wi-Fi > '더 나은 Wi-Fi로 전환' 끄기\n3. 기타 연결 설정 > '개인 DNS' 자동 유지"
-                textSize = 12f
-                setTextColor(palette.textSecondary)
-                setLineSpacing(0f, 1.25f)
-            }, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) })
-        }
-        controlDeck.addView(portalGuideCard, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(10) })
 
         controlDeck.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
 
@@ -599,6 +580,36 @@ class V1HomeActivity : Activity() {
             bottomMargin = dp(10)
         })
 
+        portalGuideCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = ShellTheme.roundedSurface(density, palette.cardSurface, radiusDp = 16f)
+            visibility = if (!excludeOpenWifi) View.VISIBLE else View.GONE
+            addView(TextView(this@V1HomeActivity).apply {
+                text = "공공 Wi-Fi 로그인 화면이 안 뜰 때 (Galaxy 설정)"
+                textSize = 13f
+                setTextColor(palette.textPrimary)
+                setTypeface(null, Typeface.BOLD)
+            })
+            addView(TextView(this@V1HomeActivity).apply {
+                text = "1. 지능형 Wi-Fi > '모바일 데이터로 전환' 끄기\n2. 지능형 Wi-Fi > '더 나은 Wi-Fi로 전환' 끄기\n3. 기타 연결 설정 > '개인 DNS' 자동 유지"
+                textSize = 12f
+                setTextColor(palette.textSecondary)
+                setLineSpacing(0f, 1.25f)
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) })
+        }
+        sheetModal.addView(portalGuideCard, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply {
+            marginStart = dp(24)
+            marginEnd = dp(24)
+            bottomMargin = dp(10)
+        })
+
         sheetResetBtn = TextView(this).apply {
             text = "제외 설정 초기화 (전체 다시 켜기)"
             textSize = 13f
@@ -660,15 +671,36 @@ class V1HomeActivity : Activity() {
             )
         )
 
+        val initialTopBarLeft = topBar.paddingLeft
+        val initialTopBarTop = topBar.paddingTop
+        val initialTopBarRight = topBar.paddingRight
+        val initialTopBarBottom = topBar.paddingBottom
         rootContainer.setOnApplyWindowInsetsListener { _, insets ->
-            val bars = insets.getInsets(WindowInsets.Type.systemBars())
-            topInsetPx = bars.top
-            bottomInsetPx = bars.bottom
-            topBar.setPadding(dp(20), topInsetPx + dp(12), dp(20), dp(10))
+            val topInset = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                insets.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
+            } else {
+                @Suppress("DEPRECATION")
+                insets.systemWindowInsetTop
+            }
+            val bottomInset = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                insets.getInsets(WindowInsets.Type.systemBars()).bottom
+            } else {
+                @Suppress("DEPRECATION")
+                insets.systemWindowInsetBottom
+            }
+            topInsetPx = topInset
+            bottomInsetPx = bottomInset
+            topBar.setPadding(
+                initialTopBarLeft,
+                initialTopBarTop + topInset + dp(16),
+                initialTopBarRight,
+                initialTopBarBottom
+            )
             controlDeck.setPadding(dp(24), dp(22), dp(24), bottomInsetPx + dp(14))
             sheetModal.setPadding(0, 0, 0, bottomInsetPx)
             insets
         }
+        rootContainer.requestApplyInsets()
 
         renderDynamicFilterChips()
     }
@@ -1997,6 +2029,8 @@ class V1HomeActivity : Activity() {
         private const val KEY_AUTO_ARM_ENABLED = "auto_arm_enabled"
         private const val KEY_EXCLUDE_OPEN_WIFI = "exclude_open_wifi"
         private const val KEY_EXCLUDED_IDS = "excluded_profile_ids"
+        private const val KEY_MIGRATED_SEVEN_WIFI_DEFAULT_OFF_V1 = "migrated_seven_wifi_default_off_v1"
+        private const val SEVEN_WIFI_PROFILE_ID = "seven-wifi"
         private const val FILTER_ALL = "all"
         private const val FILTER_SECURE = "secure"
         private const val FILTER_OPEN = "open"
