@@ -13,6 +13,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -37,13 +38,13 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * KRWiFi Phase 4 Core Shell (Pattern 1: 55:45 Split + System Light/Dark Auto-Sync + 3-Motion Package).
- * - Upper 55%: Full-bleed pluggable DioramaStageView (breathing zoom + ambient venue overlay, zero overlap).
- * - Lower 45%: 100% opaque rounded Control Deck with permanently fixed thumb-zone primary button.
- * - Animated 260ms slide-up 100% opaque Bottom Sheet + smooth scrim fade (zero text bleed-through).
- * - Category-agnostic dynamic filter chips (auto-adapts when Phase 3 profiles.json categories arrive).
- * - Scrollable Settings sheet with bottom inset padding, zero clipping, collapsed Developer Tools.
- * - Preserves Opt-out default ON, Blocker 1/2/3 safety guards, plain Korean copy, and 12 protected files 0-Diff.
+ * KRWiFi Track 1A Home Activity (55:45 Shell + Captive Portal 1-Tap Switch UX + Light/Dark Auto-Sync).
+ * - When NET_CAPABILITY_CAPTIVE_PORTAL is detected on connected Wi-Fi:
+ *   1) Status pill switches to amber "웹 인증 필요" with clear plain Korean guidance.
+ *   2) Fixed thumb-zone primary button switches in-place (0px shift) to amber "웹 인증 페이지 열기".
+ *   3) Secondary compact split row exposes "연결 끊기" + ("이 Wi-Fi 끄기" or "브라우저 직접 열기").
+ * - As soon as portal login completes (NET_CAPABILITY_VALIDATED), UI automatically returns to normal state.
+ * - Preserves ShellDioramaStageView naming, 3-motion package, Opt-out default ON, and 12 protected files 0-Diff.
  */
 class V1HomeActivity : Activity() {
 
@@ -69,7 +70,6 @@ class V1HomeActivity : Activity() {
     private var pendingConnectAfterPermission = false
     private var pendingAutoArmAfterPermission = false
 
-    // Persistent Home Shell Views (55:45 Split)
     private lateinit var rootContainer: FrameLayout
     private lateinit var stageView: ShellDioramaStageView
     private lateinit var topBar: LinearLayout
@@ -79,7 +79,6 @@ class V1HomeActivity : Activity() {
     private lateinit var settingsBtn: FrameLayout
     private lateinit var settingsGearIcon: SettingsGearIconView
 
-    // Lower 45% Fixed Thumb-Zone Control Deck
     private lateinit var controlDeck: LinearLayout
     private lateinit var statusBadgePill: LinearLayout
     private lateinit var statusDotView: View
@@ -87,13 +86,14 @@ class V1HomeActivity : Activity() {
     private lateinit var heroTitleView: TextView
     private lateinit var heroSubView: TextView
     private lateinit var primaryActionBtn: TextView
-    private lateinit var secondaryActionBtn: TextView
+    private lateinit var secondaryRow: LinearLayout
+    private lateinit var secondaryLeftBtn: TextView
+    private lateinit var secondaryRightBtn: TextView
     private lateinit var dockBar: LinearLayout
     private lateinit var dockTitleView: TextView
     private lateinit var dockSubView: TextView
     private lateinit var dockChevronView: TextView
 
-    // Animated 100% Opaque Expandable Bottom Sheet + Dim Scrim
     private lateinit var sheetScrim: View
     private lateinit var sheetModal: LinearLayout
     private lateinit var sheetTitleView: TextView
@@ -120,7 +120,7 @@ class V1HomeActivity : Activity() {
         SkinMatchResolver.clearManualChipOverride()
 
         controller = WifiConnectionController(this) { msg ->
-            android.util.Log.i("KRWiFiShell", msg)
+            android.util.Log.i("KRWiFiPortal", msg)
         }
 
         buildShellHierarchyOnce()
@@ -185,7 +185,6 @@ class V1HomeActivity : Activity() {
             setBackgroundColor(palette.bgCanvas)
         }
 
-        // Layer 1: Upper 55% Full-Bleed Diorama Stage (extends slightly behind deck top radius for seamless join)
         val stageHeightPx = (screenH * 0.60f).toInt().coerceAtLeast(dp(340))
         stageView = ShellDioramaStageView(this)
         rootContainer.addView(
@@ -197,7 +196,6 @@ class V1HomeActivity : Activity() {
             )
         )
 
-        // Layer 2: Floating Top Bar over Stage (Venue 1-line pill + 48dp Settings Gear)
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -256,7 +254,6 @@ class V1HomeActivity : Activity() {
             )
         )
 
-        // Layer 3: Lower 45% 100% Opaque Fixed Thumb-Zone Control Deck (Never blocks diorama focal center)
         val deckMinHeightPx = (screenH * 0.43f).toInt().coerceAtLeast(dp(300))
         controlDeck = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -266,7 +263,6 @@ class V1HomeActivity : Activity() {
             setPadding(dp(24), dp(22), dp(24), dp(16))
         }
 
-        // Status Badge Pill ("● 안전하게 연결됨")
         statusBadgePill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -295,7 +291,6 @@ class V1HomeActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         ))
 
-        // Hero Title (SSID when connected / Auto-connect summary when idle)
         heroTitleView = TextView(this).apply {
             text = "공공 Wi-Fi 준비 중"
             textSize = 24f
@@ -309,7 +304,6 @@ class V1HomeActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(10) })
 
-        // Hero Subtitle (Security + Signal or Everyday Status)
         heroSubView = TextView(this).apply {
             text = "앱을 닫아도 근처에 가면 자동으로 연결돼요"
             textSize = 14f
@@ -323,10 +317,8 @@ class V1HomeActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(4) })
 
-        // Flexible spacer keeps Primary Action Button + Bottom Dock anchored consistently in the Thumb Zone
         controlDeck.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
 
-        // Permanently Fixed Thumb-Zone Primary Action Button (with tactile spring)
         primaryActionBtn = TextView(this).apply {
             text = "자동 연결 켜기"
             textSize = 15.5f
@@ -346,26 +338,48 @@ class V1HomeActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(14) })
 
-        // Contextual Secondary Escape Hatch / Permission Chip (only visible when actionable)
-        secondaryActionBtn = TextView(this).apply {
+        secondaryRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+        }
+        secondaryLeftBtn = TextView(this).apply {
+            textSize = 13f
+            setTextColor(palette.textSecondary)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            minimumHeight = dp(44)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
+            background = ShellTheme.roundedSurface(density, palette.cardSurface, radiusDp = 12f)
+            isClickable = true
+            isFocusable = true
+        }
+        secondaryRightBtn = TextView(this).apply {
             visibility = View.GONE
             textSize = 13f
             setTextColor(palette.textSecondary)
             setTypeface(null, Typeface.BOLD)
             gravity = Gravity.CENTER
             minimumHeight = dp(44)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setSingleLine(true)
+            ellipsize = TextUtils.TruncateAt.END
             background = ShellTheme.roundedSurface(density, palette.cardSurface, radiusDp = 12f)
             isClickable = true
             isFocusable = true
         }
-        ShellTheme.attachTactileSpring(secondaryActionBtn, 0.97f)
-        controlDeck.addView(secondaryActionBtn, LinearLayout.LayoutParams(
+        ShellTheme.attachTactileSpring(secondaryLeftBtn, 0.97f)
+        ShellTheme.attachTactileSpring(secondaryRightBtn, 0.97f)
+        secondaryRow.addView(secondaryLeftBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        secondaryRow.addView(secondaryRightBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = dp(8)
+        })
+        controlDeck.addView(secondaryRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(8) })
 
-        // Subtle Hairline Divider above Wi-Fi List Dock
         controlDeck.addView(View(this).apply {
             setBackgroundColor(palette.divider)
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)).apply {
@@ -373,7 +387,6 @@ class V1HomeActivity : Activity() {
             bottomMargin = dp(8)
         })
 
-        // Docked Bottom Bar -> Opens 100% Opaque Animated Bottom Sheet
         dockBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -432,7 +445,6 @@ class V1HomeActivity : Activity() {
             )
         )
 
-        // Layer 4: Smooth Fade Dim Scrim (blocks background bleed & taps while sheet is open)
         sheetScrim = View(this).apply {
             setBackgroundColor(palette.scrimDim)
             visibility = View.GONE
@@ -448,7 +460,6 @@ class V1HomeActivity : Activity() {
             )
         )
 
-        // Layer 5: 100% Opaque Animated Slide-Up Bottom Sheet (zero bleed-through)
         val modalH = (screenH * 0.80f).toInt().coerceAtLeast(dp(440))
         sheetModal = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -510,7 +521,6 @@ class V1HomeActivity : Activity() {
         sheetHeader.addView(closeSheetBtn)
         sheetModal.addView(sheetHeader)
 
-        // Blocker 1 Bulk Toggle Card inside Bottom Sheet
         val openRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -557,7 +567,6 @@ class V1HomeActivity : Activity() {
             bottomMargin = dp(10)
         })
 
-        // Reset Exclusions button
         sheetResetBtn = TextView(this).apply {
             text = "제외 설정 초기화 (전체 다시 켜기)"
             textSize = 13f
@@ -586,7 +595,6 @@ class V1HomeActivity : Activity() {
             bottomMargin = dp(10)
         })
 
-        // Category-Agnostic Dynamic Filter Chips
         val filterScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             setPadding(dp(24), 0, dp(24), dp(10))
@@ -596,7 +604,6 @@ class V1HomeActivity : Activity() {
         filterScroll.addView(filterRow)
         sheetModal.addView(filterScroll)
 
-        // Profile Cards List
         val listScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             clipToPadding = false
@@ -621,7 +628,6 @@ class V1HomeActivity : Activity() {
             )
         )
 
-        // System Bars Inset Safe Padding (Galaxy S24+ status bar & gesture nav bar)
         rootContainer.setOnApplyWindowInsetsListener { _, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars())
             topInsetPx = bars.top
@@ -635,9 +641,6 @@ class V1HomeActivity : Activity() {
         renderDynamicFilterChips()
     }
 
-    /**
-     * Smooth 260ms Bottom Sheet Slide-Up / Slide-Down + Scrim Fade (Motion #2).
-     */
     private fun setSheetExpanded(expanded: Boolean) {
         if (sheetExpanded == expanded) return
         sheetExpanded = expanded
@@ -774,27 +777,13 @@ class V1HomeActivity : Activity() {
     private fun onPrimaryActionTapped() {
         val snap = lastSnapshot ?: controller.currentSnapshot()
 
+        if (snap.isConnected && snap.isCaptivePortal) {
+            launchCaptivePortalOneTap()
+            return
+        }
+
         if (snap.isConnected) {
-            controller.disconnectOneTap { result ->
-                when (result) {
-                    is WifiConnectionController.DisconnectResult.Disconnected -> {
-                        if (result.disarmedOs) {
-                            autoArmEnabled = false
-                            persistOptOutState()
-                            controller.refreshNow()
-                            toast("연결을 끊고 자동 연결을 일시 중지했어요.")
-                        } else {
-                            toast("Wi-Fi 연결을 끊었어요.")
-                        }
-                    }
-                    is WifiConnectionController.DisconnectResult.RequiresSystemPanel -> {
-                        openInternetDisconnectPanel()
-                    }
-                    is WifiConnectionController.DisconnectResult.Error -> {
-                        toast("연결 끊기 실패: ${result.message}")
-                    }
-                }
-            }
+            performDisconnectFlow()
             return
         }
 
@@ -831,6 +820,61 @@ class V1HomeActivity : Activity() {
             return
         }
         triggerConnect()
+    }
+
+    private fun launchCaptivePortalOneTap() {
+        controller.resolveCaptivePortalLaunch { plan ->
+            when (plan) {
+                is WifiConnectionController.PortalLaunchPlan.OpenDirectUrl -> {
+                    openUrlInBrowser(plan.url)
+                }
+                is WifiConnectionController.PortalLaunchPlan.OpenSystemWifiSignIn -> {
+                    toast("상단의 '네트워크에 로그인'을 누르면 Wi-Fi 인증 창이 열려요.")
+                    runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                        .onFailure { openInternetDisconnectPanel() }
+                }
+                is WifiConnectionController.PortalLaunchPlan.NotNeeded -> {
+                    controller.refreshNow()
+                }
+            }
+        }
+    }
+
+    private fun openUrlInBrowser(url: String) {
+        val opened = runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!opened) {
+            toast("Wi-Fi 설정에서 '네트워크에 로그인'을 눌러 주세요.")
+            runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+        }
+    }
+
+    private fun performDisconnectFlow() {
+        controller.disconnectOneTap { result ->
+            when (result) {
+                is WifiConnectionController.DisconnectResult.Disconnected -> {
+                    if (result.disarmedOs) {
+                        autoArmEnabled = false
+                        persistOptOutState()
+                        controller.refreshNow()
+                        toast("연결을 끊고 자동 연결을 일시 중지했어요.")
+                    } else {
+                        toast("Wi-Fi 연결을 끊었어요.")
+                    }
+                }
+                is WifiConnectionController.DisconnectResult.RequiresSystemPanel -> {
+                    openInternetDisconnectPanel()
+                }
+                is WifiConnectionController.DisconnectResult.Error -> {
+                    toast("연결 끊기 실패: ${result.message}")
+                }
+            }
+        }
     }
 
     private fun triggerConnect() {
@@ -893,138 +937,196 @@ class V1HomeActivity : Activity() {
         val density = resources.displayMetrics.density
         val preset = SkinMatchResolver.resolveSkin(snap.rawSsid)
         val pausedVisual = !autoArmEnabled && !snap.isConnected
-        val accent = ShellTheme.stateAccent(palette, snap.visualState, pausedVisual)
+        val isPortal = snap.isConnected && snap.isCaptivePortal
+        val accent = ShellTheme.stateAccent(palette, snap.visualState, pausedVisual, isCaptivePortal = isPortal)
 
         stageView.updateStage(
             venueId = preset.id,
             state = snap.visualState,
             isDark = palette.isDark,
             masterPaused = pausedVisual,
+            isCaptivePortal = isPortal,
             animate = true
         )
 
         venueIconView.setVenue(preset.id, accent)
         venueLabelView.text = ShellTheme.cleanVenueLabel(preset.id, SkinMatchResolver.safeLabel(preset))
 
-        // Style Status Pill
         (statusDotView.background as? GradientDrawable)?.setColor(accent)
         statusBadgePill.background = ShellTheme.pillDrawable(density, ShellTheme.tintedFill(accent, 0x1E))
         statusBadgeText.setTextColor(accent)
 
-        when (snap.visualState) {
-            ConnectionVisualState.IDLE -> {
-                statusBadgeText.text = when {
-                    !snap.wifiEnabled -> "Wi-Fi 꺼짐"
-                    !autoArmEnabled -> "자동 연결 일시 중지"
-                    snap.osSuggestionCount > 0 -> "자동 연결 대기 중"
-                    else -> "자동 연결 준비"
+        if (isPortal) {
+            val ssidLabel = snap.displaySsid ?: "공공 Wi-Fi"
+            val sig = WifiConnectionController.signalLabel(snap.rssiDbm)
+            statusBadgeText.text = "웹 인증 필요"
+            heroTitleView.text = ssidLabel
+            heroSubView.text = snap.statusHint
+                ?: listOfNotNull("웹 로그인 버튼을 눌러야 인터넷이 열려요", sig.takeIf { it.isNotBlank() }).joinToString(" · ")
+            primaryActionBtn.text = "웹 인증 페이지 열기"
+            stylePrimaryButton(density, mode = PRIMARY_PORTAL)
+        } else {
+            when (snap.visualState) {
+                ConnectionVisualState.IDLE -> {
+                    statusBadgeText.text = when {
+                        !snap.wifiEnabled -> "Wi-Fi 꺼짐"
+                        !autoArmEnabled -> "자동 연결 일시 중지"
+                        snap.osSuggestionCount > 0 -> "자동 연결 대기 중"
+                        else -> "자동 연결 준비"
+                    }
+                    heroTitleView.text = when {
+                        !snap.wifiEnabled -> "Wi-Fi가 꺼져 있어요"
+                        !autoArmEnabled -> "자동 연결 일시 중지"
+                        snap.osSuggestionCount > 0 -> "공공 Wi-Fi ${snap.osSuggestionCount}곳 대기"
+                        else -> "자동 연결을 켜 보세요"
+                    }
+                    heroSubView.text = snap.statusHint ?: when {
+                        !snap.wifiEnabled -> "Wi-Fi를 켜면 근처 공공 Wi-Fi에 자동 연결돼요"
+                        !autoArmEnabled -> "아래 버튼을 눌러 자동 연결을 다시 켜세요"
+                        snap.osSuggestionCount > 0 -> "앱을 닫아도 근처에 가면 알아서 연결돼요"
+                        else -> "아래 버튼을 눌러 자동 연결을 시작하세요"
+                    }
+                    val isPrimaryEmphasis = !autoArmEnabled || (snap.wifiEnabled && snap.osSuggestionCount == 0)
+                    primaryActionBtn.text = when {
+                        !snap.wifiEnabled -> "Wi-Fi 켜기"
+                        !autoArmEnabled -> "자동 연결 다시 켜기"
+                        snap.osSuggestionCount > 0 -> "자동 연결 일시 중지"
+                        else -> "자동 연결 켜기"
+                    }
+                    stylePrimaryButton(density, mode = if (isPrimaryEmphasis) PRIMARY_BLUE else PRIMARY_NEUTRAL)
                 }
-                heroTitleView.text = when {
-                    !snap.wifiEnabled -> "Wi-Fi가 꺼져 있어요"
-                    !autoArmEnabled -> "자동 연결 일시 중지"
-                    snap.osSuggestionCount > 0 -> "공공 Wi-Fi ${snap.osSuggestionCount}곳 대기"
-                    else -> "자동 연결을 켜 보세요"
+                ConnectionVisualState.SCANNING -> {
+                    statusBadgeText.text = "주변 Wi-Fi 찾는 중"
+                    heroTitleView.text = "자동 연결 준비 중"
+                    heroSubView.text = snap.statusHint ?: "대기 목록을 확인하고 있어요"
+                    primaryActionBtn.text = "자동 연결 일시 중지"
+                    stylePrimaryButton(density, mode = PRIMARY_NEUTRAL)
                 }
-                heroSubView.text = snap.statusHint ?: when {
-                    !snap.wifiEnabled -> "Wi-Fi를 켜면 근처 공공 Wi-Fi에 자동 연결돼요"
-                    !autoArmEnabled -> "아래 버튼을 눌러 자동 연결을 다시 켜세요"
-                    snap.osSuggestionCount > 0 -> "앱을 닫아도 근처에 가면 알아서 연결돼요"
-                    else -> "아래 버튼을 눌러 자동 연결을 시작하세요"
+                ConnectionVisualState.SECURE_CONNECTED -> {
+                    val ssidLabel = snap.displaySsid ?: "보안 Wi-Fi"
+                    val sec = WifiConnectionController.securityLabel(snap.securityType)
+                    val sig = WifiConnectionController.signalLabel(snap.rssiDbm)
+                    statusBadgeText.text = "안전하게 연결됨"
+                    heroTitleView.text = ssidLabel
+                    heroSubView.text = snap.statusHint
+                        ?: listOfNotNull(sec, sig.takeIf { it.isNotBlank() }).joinToString(" · ")
+                    primaryActionBtn.text = "연결 끊기"
+                    stylePrimaryButton(density, mode = PRIMARY_NEUTRAL)
                 }
-                val isPrimaryEmphasis = !autoArmEnabled || (snap.wifiEnabled && snap.osSuggestionCount == 0)
-                primaryActionBtn.text = when {
-                    !snap.wifiEnabled -> "Wi-Fi 켜기"
-                    !autoArmEnabled -> "자동 연결 다시 켜기"
-                    snap.osSuggestionCount > 0 -> "자동 연결 일시 중지"
-                    else -> "자동 연결 켜기"
+                ConnectionVisualState.OPEN_WARNING -> {
+                    val ssidLabel = snap.displaySsid ?: "개방형 Wi-Fi"
+                    val sig = WifiConnectionController.signalLabel(snap.rssiDbm)
+                    statusBadgeText.text = "비밀번호 없음 · 주의"
+                    heroTitleView.text = ssidLabel
+                    heroSubView.text = snap.statusHint
+                        ?: listOfNotNull("보안 약함 · 민감 정보 주의", sig.takeIf { it.isNotBlank() }).joinToString(" · ")
+                    primaryActionBtn.text = "연결 끊기"
+                    stylePrimaryButton(density, mode = PRIMARY_NEUTRAL)
                 }
-                stylePrimaryButton(density, emphasized = isPrimaryEmphasis)
-            }
-            ConnectionVisualState.SCANNING -> {
-                statusBadgeText.text = "주변 Wi-Fi 찾는 중"
-                heroTitleView.text = "자동 연결 준비 중"
-                heroSubView.text = snap.statusHint ?: "대기 목록을 확인하고 있어요"
-                primaryActionBtn.text = "자동 연결 일시 중지"
-                stylePrimaryButton(density, emphasized = false)
-            }
-            ConnectionVisualState.SECURE_CONNECTED -> {
-                val ssidLabel = snap.displaySsid ?: "보안 Wi-Fi"
-                val sec = WifiConnectionController.securityLabel(snap.securityType)
-                val sig = WifiConnectionController.signalLabel(snap.rssiDbm)
-                statusBadgeText.text = "안전하게 연결됨"
-                heroTitleView.text = ssidLabel
-                heroSubView.text = snap.statusHint
-                    ?: listOfNotNull(sec, sig.takeIf { it.isNotBlank() }).joinToString(" · ")
-                primaryActionBtn.text = "연결 끊기"
-                stylePrimaryButton(density, emphasized = false)
-            }
-            ConnectionVisualState.OPEN_WARNING -> {
-                val ssidLabel = snap.displaySsid ?: "개방형 Wi-Fi"
-                val sig = WifiConnectionController.signalLabel(snap.rssiDbm)
-                statusBadgeText.text = "비밀번호 없음 · 주의"
-                heroTitleView.text = ssidLabel
-                heroSubView.text = snap.statusHint
-                    ?: listOfNotNull("보안 약함 · 민감 정보 주의", sig.takeIf { it.isNotBlank() }).joinToString(" · ")
-                primaryActionBtn.text = "연결 끊기"
-                stylePrimaryButton(density, emphasized = false)
             }
         }
 
-        // Contextual Secondary Escape Hatch / Permission Action
         val connectedManaged = if (snap.isConnected && snap.isManagedSuggestionActive) {
             findConnectedManagedProfile(snap)
         } else null
         val connectedIsTemp = snap.isConnected && snap.isManagedSuggestionActive &&
             snap.displaySsid != null &&
             controller.activeTempTestSsid()?.equals(snap.displaySsid, ignoreCase = true) == true
+        val canExcludeCurrent = connectedManaged != null || connectedIsTemp
 
         when {
+            isPortal -> {
+                secondaryRow.visibility = View.VISIBLE
+                secondaryLeftBtn.visibility = View.VISIBLE
+                secondaryLeftBtn.text = "연결 끊기"
+                secondaryLeftBtn.setTextColor(palette.textSecondary)
+                secondaryLeftBtn.background = ShellTheme.roundedSurface(density, palette.cardSurface, 12f)
+                secondaryLeftBtn.setOnClickListener { performDisconnectFlow() }
+
+                secondaryRightBtn.visibility = View.VISIBLE
+                if (canExcludeCurrent) {
+                    secondaryRightBtn.text = "이 Wi-Fi 끄기"
+                    secondaryRightBtn.setTextColor(palette.accentWarn)
+                    secondaryRightBtn.background = ShellTheme.roundedSurface(
+                        density, ShellTheme.tintedFill(palette.accentWarn, 0x1E), 12f
+                    )
+                    secondaryRightBtn.setOnClickListener { excludeCurrentManagedWifi(snap) }
+                } else {
+                    secondaryRightBtn.text = "브라우저 직접 열기"
+                    secondaryRightBtn.setTextColor(palette.accentBlue)
+                    secondaryRightBtn.background = ShellTheme.roundedSurface(
+                        density, ShellTheme.tintedFill(palette.accentBlue, 0x1C), 12f
+                    )
+                    secondaryRightBtn.setOnClickListener {
+                        openUrlInBrowser(WifiConnectionController.PORTAL_TRIGGER_URL)
+                    }
+                }
+            }
             Build.VERSION.SDK_INT >= 33 && !controller.hasNearbyPermission() -> {
-                secondaryActionBtn.visibility = View.VISIBLE
-                secondaryActionBtn.setTextColor(palette.accentBlue)
-                secondaryActionBtn.background = ShellTheme.roundedSurface(
-                    density, ShellTheme.tintedFill(palette.accentBlue, 0x1C), 12f
-                )
-                secondaryActionBtn.text = "근처 Wi-Fi 권한 허용하기"
-                secondaryActionBtn.setOnClickListener {
+                showSingleSecondary(
+                    label = "근처 Wi-Fi 권한 허용하기",
+                    textColor = palette.accentBlue,
+                    fillColor = ShellTheme.tintedFill(palette.accentBlue, 0x1C)
+                ) {
                     pendingAutoArmAfterPermission = true
                     requestPermissions(arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES), REQ_NEARBY_WIFI)
                 }
             }
-            connectedManaged != null || connectedIsTemp -> {
-                secondaryActionBtn.visibility = View.VISIBLE
-                secondaryActionBtn.setTextColor(palette.accentWarn)
-                secondaryActionBtn.background = ShellTheme.roundedSurface(
-                    density, ShellTheme.tintedFill(palette.accentWarn, 0x1E), 12f
-                )
-                secondaryActionBtn.text = "이 Wi-Fi 자동 연결 끄기 (${snap.displaySsid})"
-                secondaryActionBtn.setOnClickListener { excludeCurrentManagedWifi(snap) }
+            canExcludeCurrent -> {
+                showSingleSecondary(
+                    label = "이 Wi-Fi 자동 연결 끄기 (${snap.displaySsid})",
+                    textColor = palette.accentWarn,
+                    fillColor = ShellTheme.tintedFill(palette.accentWarn, 0x1E)
+                ) {
+                    excludeCurrentManagedWifi(snap)
+                }
             }
             snap.ssidMasked && !controller.hasLocationPermission() -> {
-                secondaryActionBtn.visibility = View.VISIBLE
-                secondaryActionBtn.setTextColor(palette.textSecondary)
-                secondaryActionBtn.background = ShellTheme.roundedSurface(density, palette.cardSurface, 12f)
-                secondaryActionBtn.text = "위치 권한 허용해 Wi-Fi 이름 표시"
-                secondaryActionBtn.setOnClickListener {
+                showSingleSecondary(
+                    label = "위치 권한 허용해 Wi-Fi 이름 표시",
+                    textColor = palette.textSecondary,
+                    fillColor = palette.cardSurface
+                ) {
                     requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), REQ_LOCATION)
                 }
             }
             else -> {
-                secondaryActionBtn.visibility = View.GONE
-                secondaryActionBtn.setOnClickListener(null)
+                secondaryRow.visibility = View.GONE
+                secondaryLeftBtn.setOnClickListener(null)
+                secondaryRightBtn.setOnClickListener(null)
             }
         }
 
         updateSummaries()
     }
 
-    private fun stylePrimaryButton(density: Float, emphasized: Boolean) {
-        if (emphasized) {
-            primaryActionBtn.setTextColor(0xFFFFFFFF.toInt())
-            primaryActionBtn.background = ShellTheme.roundedSurface(density, palette.accentBlue, radiusDp = 16f)
-        } else {
-            primaryActionBtn.setTextColor(palette.textPrimary)
-            primaryActionBtn.background = ShellTheme.roundedSurface(density, palette.secondaryBtnBg, radiusDp = 16f)
+    private fun showSingleSecondary(label: String, textColor: Int, fillColor: Int, onClick: () -> Unit) {
+        val density = resources.displayMetrics.density
+        secondaryRow.visibility = View.VISIBLE
+        secondaryRightBtn.visibility = View.GONE
+        secondaryRightBtn.setOnClickListener(null)
+
+        secondaryLeftBtn.visibility = View.VISIBLE
+        secondaryLeftBtn.text = label
+        secondaryLeftBtn.setTextColor(textColor)
+        secondaryLeftBtn.background = ShellTheme.roundedSurface(density, fillColor, 12f)
+        secondaryLeftBtn.setOnClickListener { onClick() }
+    }
+
+    private fun stylePrimaryButton(density: Float, mode: Int) {
+        when (mode) {
+            PRIMARY_PORTAL -> {
+                primaryActionBtn.setTextColor(0xFFFFFFFF.toInt())
+                primaryActionBtn.background = ShellTheme.roundedSurface(density, palette.accentPortalBtn, radiusDp = 16f)
+            }
+            PRIMARY_BLUE -> {
+                primaryActionBtn.setTextColor(0xFFFFFFFF.toInt())
+                primaryActionBtn.background = ShellTheme.roundedSurface(density, palette.accentBlue, radiusDp = 16f)
+            }
+            else -> {
+                primaryActionBtn.setTextColor(palette.textPrimary)
+                primaryActionBtn.background = ShellTheme.roundedSurface(density, palette.secondaryBtnBg, radiusDp = 16f)
+            }
         }
     }
 
@@ -1054,10 +1156,6 @@ class V1HomeActivity : Activity() {
         sheetResetBtn.visibility = if (excludedIds.isNotEmpty() || excludeOpenWifi) View.VISIBLE else View.GONE
     }
 
-    /**
-     * Category-agnostic filter chips: automatically reflects whatever categories exist in profiles.json
-     * so future Phase 3 DB expansion needs zero UI layout rewrites.
-     */
     private fun buildDynamicFilterPairs(): List<Pair<String, String>> {
         val out = mutableListOf(
             FILTER_ALL to "전체",
@@ -1070,14 +1168,7 @@ class V1HomeActivity : Activity() {
             if (cat.isNotEmpty()) seenCats.add(cat)
         }
         for (cat in seenCats) {
-            val label = when (cat) {
-                "transit" -> "교통"
-                "public", "municipal" -> "공공"
-                "brand", "cafe" -> "매장 · 카페"
-                "airport" -> "공항"
-                "medical", "campus" -> "병원 · 학교"
-                else -> cat
-            }
+            val label = categoryGroupLabel(cat)
             val key = "cat:$label"
             if (out.none { it.first == key }) {
                 out.add(key to label)
@@ -1246,7 +1337,7 @@ class V1HomeActivity : Activity() {
             val (badgeText, badgeColor) = when {
                 blockedByOpenToggle -> "개방형 일괄 제외" to palette.textMuted
                 excludedIds.contains(p.id) -> "꺼짐" to palette.textMuted
-                p.authType == "OPEN" -> "비밀번호 없음 · 주의" to palette.accentWarn
+                p.authType == "OPEN" -> "비밀번호 없음 · 웹 인증 가능" to palette.accentWarn
                 p.authType == "WPA2_PSK" -> "보안 Wi-Fi" to palette.accentSecure
                 needsDomain -> "보안 주소 입력 필요" to palette.accentWarn
                 else -> "보안 연결 준비됨" to palette.accentSecure
@@ -1345,12 +1436,6 @@ class V1HomeActivity : Activity() {
         }
     }
 
-    /**
-     * Clean Adaptive Settings Sheet:
-     * - Rounded opaque surface synced with Light/Dark mode.
-     * - Guaranteed ScrollView + bottom inset padding + 84% height cap (zero clipping).
-     * - Developer Tools collapsed under 1 expandable row at bottom.
-     */
     private fun openSettingsSheet() {
         val density = resources.displayMetrics.density
         val maxDialogH = (resources.displayMetrics.heightPixels * 0.84f).toInt().coerceAtLeast(dp(420))
@@ -1398,7 +1483,6 @@ class V1HomeActivity : Activity() {
             setPadding(dp(20), dp(6), dp(20), bottomInsetPx + dp(32))
         }
 
-        // Group 1: Auto-connect
         body.addView(makeSectionLabel("자동 연결"))
         val basicGroup = makeGroupedCard(density)
 
@@ -1448,7 +1532,6 @@ class V1HomeActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(16) })
 
-        // Group 2: Data & Permissions
         body.addView(makeSectionLabel("목록 및 권한"))
         val utilGroup = makeGroupedCard(density)
         utilGroup.addView(makeListRow(
@@ -1482,7 +1565,6 @@ class V1HomeActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(16) })
 
-        // Group 3: Collapsed Developer Tools
         val devGroup = makeGroupedCard(density)
         var devExpanded = false
 
@@ -1523,7 +1605,7 @@ class V1HomeActivity : Activity() {
         devGroup.addView(devHeaderRow)
 
         devBody.addView(makeDivider())
-        devBody.addView(makeListRow("앱 상태 점검", "권한과 자동 연결 대기 목록을 바로 확인해요") {
+        devBody.addView(makeListRow("앱 상태 점검", "권한 · 웹 인증(포털) · 대기 목록을 바로 확인해요") {
             dialogRef?.dismiss()
             runAndShowCodeSelfDiagnosis()
         })
@@ -1706,10 +1788,11 @@ class V1HomeActivity : Activity() {
                     rawSsid = ssidInput.text.toString(),
                     passphrase = pwInput.text.toString()
                 ) { res ->
+                    val ledgerVerifyLabel = if (res.verifiedInOsLedger) "정상 등록됨" else "미확인"
                     val msg = buildString {
                         appendLine("대상 Wi-Fi: ${res.ssid}")
                         appendLine("등록 결과: ${res.statusLabel}")
-                        appendLine("대기 목록 확인: ${if (res.verifiedInOsLedger) "정상 등록됨" else "미확인"}")
+                        appendLine("대기 목록 확인: $ledgerVerifyLabel")
                         appendLine("현재 자동 연결 대기: ${res.osLedger.count}곳")
                         appendLine()
                         if (res.verifiedInOsLedger) {
@@ -1870,5 +1953,8 @@ class V1HomeActivity : Activity() {
         private const val FILTER_SECURE = "secure"
         private const val FILTER_OPEN = "open"
         private const val FILTER_OFF = "off"
+        private const val PRIMARY_NEUTRAL = 0
+        private const val PRIMARY_BLUE = 1
+        private const val PRIMARY_PORTAL = 2
     }
 }

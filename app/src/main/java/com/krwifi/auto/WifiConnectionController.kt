@@ -13,10 +13,22 @@ import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
 
 /**
- * Core Wi-Fi Controller (Phase 4 Shell — Opt-out Auto-Arm + Plain Korean Copy + Blocker 1/2/3 Safety Guards).
+ * Core Wi-Fi Controller (Track 1A: Captive Portal 1-Tap Detection & Resolution + Opt-out Auto-Arm).
+ * - Tracks Wi-Fi NetworkCallback independently from cellular default route so unvalidated Captive Portal Wi-Fi
+ *   is reliably detected even when 5G/LTE is active on Galaxy S24+.
+ * - Resolves Captive Portal launch cleanly using public Android SDK only (zero @SystemApi, zero extra perms):
+ *   1) Nudges OS NetworkMonitor via reportNetworkConnectivity(wifiNet, false) to re-surface login prompt.
+ *   2) Checks RFC 8908 HTTPS captivePortalApiUrl -> user-portal-url over Wi-Fi interface.
+ *   3) Opens portal check URL in browser when Wi-Fi is default route, or routes directly to system Wi-Fi screen
+ *      (where One UI's privileged CaptivePortalLogin binds to Wi-Fi bypassing 5G).
  * - Zero modifications to protected WifiEngine.kt or SyncWorkers.kt.
  */
 class WifiConnectionController(
@@ -45,11 +57,21 @@ class WifiConnectionController(
         val rssiDbm: Int?,
         val isScanning: Boolean,
         val visualState: ConnectionVisualState,
+        val isCaptivePortal: Boolean = false,
+        val isValidated: Boolean = false,
+        val isWifiDefaultRoute: Boolean = false,
+        val portalApiUrl: String? = null,
         val osSuggestionCount: Int = 0,
         val osSuggestedSsids: List<String> = emptyList(),
         val isManagedSuggestionActive: Boolean = false,
         val statusHint: String? = null
     )
+
+    sealed class PortalLaunchPlan {
+        data class OpenDirectUrl(val url: String, val fromRfc8908: Boolean) : PortalLaunchPlan()
+        object OpenSystemWifiSignIn : PortalLaunchPlan()
+        object NotNeeded : PortalLaunchPlan()
+    }
 
     sealed class ConnectResult {
         data class Synced(
@@ -115,8 +137,12 @@ class WifiConnectionController(
 
     @Volatile private var isScanning = false
     @Volatile private var transientHint: String? = null
+    @Volatile private var callbackWifiNetwork: Network? = null
     @Volatile private var activeWifiNetwork: Network? = null
     @Volatile private var latestWifiInfo: WifiInfo? = null
+    @Volatile private var captivePortalFlag: Boolean = false
+    @Volatile private var validatedFlag: Boolean = false
+    @Volatile private var latestPortalApiUrl: String? = null
     @Volatile private var activeTempTestSuggestion: WifiNetworkSuggestion? = null
     @Volatile private var activeTempTestSsid: String? = null
 
@@ -127,9 +153,10 @@ class WifiConnectionController(
         ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO
     ) {
         override fun onAvailable(network: Network) {
+            callbackWifiNetwork = network
             activeWifiNetwork = network
             val caps = runCatching { connectivityManager.getNetworkCapabilities(network) }.getOrNull()
-            latestWifiInfo = caps?.transportInfo as? WifiInfo ?: latestWifiInfo
+            updateWifiCaps(network, caps)
             if (isScanning) {
                 isScanning = false
                 cancelScanTimeout()
@@ -140,23 +167,48 @@ class WifiConnectionController(
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
             if (!networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return
+            val wasPortal = captivePortalFlag
+            callbackWifiNetwork = network
             activeWifiNetwork = network
-            (networkCapabilities.transportInfo as? WifiInfo)?.let { latestWifiInfo = it }
+            updateWifiCaps(network, networkCapabilities)
             if (isScanning) {
                 isScanning = false
                 cancelScanTimeout()
+                transientHint = null
+            }
+            if (wasPortal && !captivePortalFlag && validatedFlag) {
                 transientHint = null
             }
             emitSnapshot()
         }
 
         override fun onLost(network: Network) {
-            if (activeWifiNetwork == network) {
+            if (callbackWifiNetwork == network || activeWifiNetwork == network) {
+                callbackWifiNetwork = null
                 activeWifiNetwork = null
                 latestWifiInfo = null
+                captivePortalFlag = false
+                validatedFlag = false
+                latestPortalApiUrl = null
             }
             emitSnapshot()
         }
+    }
+
+    private fun updateWifiCaps(network: Network, caps: NetworkCapabilities?) {
+        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+            (caps.transportInfo as? WifiInfo)?.let { latestWifiInfo = it }
+            captivePortalFlag = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
+            validatedFlag = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            latestPortalApiUrl = readCaptivePortalApiUrl(network)
+        }
+    }
+
+    private fun readCaptivePortalApiUrl(network: Network): String? {
+        if (Build.VERSION.SDK_INT < 30) return null
+        return runCatching {
+            connectivityManager.getLinkProperties(network)?.captivePortalApiUrl?.toString()
+        }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
     fun startObserving(onSnapshot: (LiveWifiSnapshot) -> Unit) {
@@ -250,8 +302,11 @@ class WifiConnectionController(
 
     fun currentSnapshot(): LiveWifiSnapshot {
         val enabled = runCatching { wifiManager.isWifiEnabled }.getOrDefault(false)
+        val wifiNet = callbackWifiNetwork ?: activeWifiNetwork
+        val defaultNet = runCatching { connectivityManager.activeNetwork }.getOrNull()
+        val wifiIsDefault = wifiNet != null && defaultNet != null && wifiNet == defaultNet
+        val connected = wifiNet != null || isActiveNetworkWifi()
         val info = latestWifiInfo ?: readFallbackWifiInfo()
-        val connected = activeWifiNetwork != null || isActiveNetworkWifi()
         val rawSsid = if (connected) readRawSsid(info) else null
         val cleaned = cleanSsid(rawSsid)
         val masked = connected && cleaned == null
@@ -278,11 +333,83 @@ class WifiConnectionController(
             rssiDbm = rssi,
             isScanning = isScanning,
             visualState = visual,
+            isCaptivePortal = connected && captivePortalFlag,
+            isValidated = connected && validatedFlag,
+            isWifiDefaultRoute = wifiIsDefault,
+            portalApiUrl = if (connected) latestPortalApiUrl else null,
             osSuggestionCount = ledger.count,
             osSuggestedSsids = ledger.ssids,
             isManagedSuggestionActive = managedActive,
             statusHint = transientHint
         )
+    }
+
+    fun resolveCaptivePortalLaunch(onPlan: (PortalLaunchPlan) -> Unit) {
+        val wifiNet = callbackWifiNetwork ?: activeWifiNetwork
+        if (wifiNet == null) {
+            mainHandler.post { onPlan(PortalLaunchPlan.NotNeeded) }
+            return
+        }
+
+        val defaultNet = runCatching { connectivityManager.activeNetwork }.getOrNull()
+        val wifiIsDefault = defaultNet != null && defaultNet == wifiNet
+        val apiUrl = latestPortalApiUrl
+
+        worker.execute {
+            runCatching { connectivityManager.reportNetworkConnectivity(wifiNet, false) }
+
+            if (!apiUrl.isNullOrBlank() && apiUrl.startsWith("https://", ignoreCase = true)) {
+                val userUrl = fetchRfc8908UserPortalUrl(wifiNet, apiUrl)
+                if (!userUrl.isNullOrBlank()) {
+                    mainHandler.post {
+                        onPlan(PortalLaunchPlan.OpenDirectUrl(userUrl, fromRfc8908 = true))
+                    }
+                    return@execute
+                }
+            }
+
+            if (wifiIsDefault) {
+                mainHandler.post {
+                    onPlan(PortalLaunchPlan.OpenDirectUrl(PORTAL_TRIGGER_URL, fromRfc8908 = false))
+                }
+                return@execute
+            }
+
+            mainHandler.post { onPlan(PortalLaunchPlan.OpenSystemWifiSignIn) }
+        }
+    }
+
+    private fun fetchRfc8908UserPortalUrl(wifiNet: Network, apiUrl: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (wifiNet.openConnection(URL(apiUrl)) as? HttpURLConnection) ?: return null
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 2200
+            conn.readTimeout = 2200
+            conn.setRequestProperty("Accept", "application/captive+json, application/json")
+            if (conn.responseCode !in 200..299) return null
+            val sb = StringBuilder()
+            BufferedReader(InputStreamReader(conn.inputStream)).use { reader ->
+                val buf = CharArray(1024)
+                var total = 0
+                while (total < 16384) {
+                    val n = reader.read(buf)
+                    if (n <= 0) break
+                    sb.append(buf, 0, n)
+                    total += n
+                }
+            }
+            val json = JSONObject(sb.toString())
+            val candidate = json.optString("user-portal-url", "").trim()
+            val valid = candidate.length in 8..512 &&
+                (candidate.startsWith("https://", ignoreCase = true) ||
+                    candidate.startsWith("http://", ignoreCase = true))
+            if (valid) candidate else null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
     }
 
     fun disarmAllSuggestions(onDone: (OsLedgerSnapshot) -> Unit = {}) {
@@ -410,6 +537,7 @@ class WifiConnectionController(
                 !masterEnabled -> "[일시 중지] 자동 연결이 꺼져 있습니다. 홈 화면에서 다시 켜세요."
                 !nearbyOk -> "[권한 필요] 근처 Wi-Fi 기기 권한을 허용해야 자동 연결이 작동합니다."
                 !wifiOn -> "[확인 필요] 휴대폰 Wi-Fi가 꺼져 있습니다."
+                snapBefore.isCaptivePortal -> "[웹 인증 대기] 현재 Wi-Fi는 웹 로그인 버튼을 눌러야 인터넷이 열립니다."
                 selectedIds.isEmpty() -> "[대기] 켜져 있는 공공 Wi-Fi가 없습니다. 목록에서 제외 항목을 확인하세요."
                 eligible.isEmpty() && missingEap.isNotEmpty() ->
                     "[설정 필요] 켜진 항목이 모두 보안 주소 입력이 필요한 보안 Wi-Fi입니다."
@@ -420,21 +548,42 @@ class WifiConnectionController(
                     "[확인 필요] 대기 목록이 비어 있습니다. 휴대폰 알림에서 이 앱의 Wi-Fi 제안을 허용했는지 확인하세요."
             }
 
+            val masterLabel = if (masterEnabled) "켜짐" else "일시 중지"
+            val openLabel = if (excludeOpenWifi) "제외 중 (보안망만 사용)" else "포함 (기본)"
+            val wifiPowerLabel = if (wifiOn) "켜짐" else "꺼짐"
+            val connLabel = snapBefore.displaySsid ?: if (snapBefore.isConnected) "연결됨 (이름 숨김)" else "미연결"
+            val portalLabel = if (snapBefore.isCaptivePortal) "필요 (감지됨)" else "해당 없음"
+            val validatedLabel = when {
+                snapBefore.isValidated -> "정상 소통"
+                snapBefore.isConnected -> "검증 전"
+                else -> "미연결"
+            }
+            val nearbyLabel = if (nearbyOk) "허용됨" else "필요"
+            val locLabel = if (locationOk) "허용됨" else "미허용"
+            val missingEapNames = if (missingEap.isNotEmpty()) {
+                " (" + missingEap.joinToString { it.ssid } + ")"
+            } else {
+                ""
+            }
+            val ledgerNames = if (afterLedger.ssids.isEmpty()) "없음" else afterLedger.ssids.joinToString(", ")
+
             val formatted = buildString {
                 appendLine("=== 앱 상태 점검 결과 ===")
                 appendLine("기기: ${Build.MODEL} (Android ${Build.VERSION.RELEASE})")
-                appendLine("자동 연결 상태: ${if (masterEnabled) "켜짐" else "일시 중지"}")
-                appendLine("비밀번호 없는 Wi-Fi: ${if (excludeOpenWifi) "제외 중 (보안망만 사용)" else "포함 (기본)"}")
+                appendLine("자동 연결 상태: $masterLabel")
+                appendLine("비밀번호 없는 Wi-Fi: $openLabel")
                 appendLine("직접 끈 Wi-Fi: ${excludedCount}곳")
-                appendLine("Wi-Fi 전원: ${if (wifiOn) "켜짐" else "꺼짐"}")
-                appendLine("현재 연결: ${snapBefore.displaySsid ?: if (snapBefore.isConnected) "연결됨 (이름 숨김)" else "미연결"}")
-                appendLine("근처 기기 권한: ${if (nearbyOk) "허용됨" else "필요"}")
-                appendLine("위치 권한(이름 표시): ${if (locationOk) "허용됨" else "미허용"}")
+                appendLine("Wi-Fi 전원: $wifiPowerLabel")
+                appendLine("현재 연결: $connLabel")
+                appendLine("웹 인증 필요(포털): $portalLabel")
+                appendLine("인터넷 검증(Validated): $validatedLabel")
+                appendLine("근처 기기 권한: $nearbyLabel")
+                appendLine("위치 권한(이름 표시): $locLabel")
                 appendLine("--------------------------------")
                 appendLine("바로 연결 가능: ${eligible.size}곳")
-                appendLine("보안 주소 입력 필요: ${missingEap.size}곳${if (missingEap.isNotEmpty()) " (${missingEap.joinToString { it.ssid }})" else ""}")
+                appendLine("보안 주소 입력 필요: ${missingEap.size}곳$missingEapNames")
                 appendLine("대기 목록 (점검 전 -> 후): ${beforeLedger.count}곳 -> ${afterLedger.count}곳")
-                appendLine("대기 중인 이름: ${if (afterLedger.ssids.isEmpty()) "없음" else afterLedger.ssids.joinToString(", ")}")
+                appendLine("대기 중인 이름: $ledgerNames")
                 if (activeTempTestSsid != null) {
                     appendLine("임시 시험 Wi-Fi: $activeTempTestSsid")
                 }
@@ -443,7 +592,7 @@ class WifiConnectionController(
                 appendLine()
                 appendLine("[참고 사항]")
                 appendLine("1. 처음 1회 상단 알림의 '네트워크 제안 허용'을 수락해야 자동 연결이 동작합니다.")
-                appendLine("2. 집 공유기처럼 이미 저장된 Wi-Fi가 주변에 있으면 기존 Wi-Fi가 우선 연결됩니다.")
+                appendLine("2. 웹 인증이 필요한 공공 Wi-Fi에 붙으면 홈 버튼이 자동으로 '웹 인증 페이지 열기'로 바뀝니다.")
             }
 
             val report = SelfDiagnosisReport(
@@ -668,7 +817,7 @@ class WifiConnectionController(
 
                 val verify = Runnable {
                     refreshActiveState()
-                    val stillConnected = activeWifiNetwork != null || isActiveNetworkWifi()
+                    val stillConnected = callbackWifiNetwork != null || activeWifiNetwork != null || isActiveNetworkWifi()
                     if (!stillConnected) {
                         transientHint = null
                         emitSnapshot()
@@ -740,14 +889,35 @@ class WifiConnectionController(
     }
 
     private fun refreshActiveState() {
+        val cbNet = callbackWifiNetwork
+        if (cbNet != null) {
+            val cbCaps = runCatching { connectivityManager.getNetworkCapabilities(cbNet) }.getOrNull()
+            if (cbCaps != null && cbCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                activeWifiNetwork = cbNet
+                updateWifiCaps(cbNet, cbCaps)
+                if (latestWifiInfo == null) {
+                    latestWifiInfo = readFallbackWifiInfo()
+                }
+                return
+            } else {
+                callbackWifiNetwork = null
+            }
+        }
+
         val active = runCatching { connectivityManager.activeNetwork }.getOrNull()
         val caps = active?.let { runCatching { connectivityManager.getNetworkCapabilities(it) }.getOrNull() }
-        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+        if (active != null && caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
             activeWifiNetwork = active
-            latestWifiInfo = (caps.transportInfo as? WifiInfo) ?: readFallbackWifiInfo()
+            updateWifiCaps(active, caps)
+            if (latestWifiInfo == null) {
+                latestWifiInfo = readFallbackWifiInfo()
+            }
         } else {
             activeWifiNetwork = null
             latestWifiInfo = null
+            captivePortalFlag = false
+            validatedFlag = false
+            latestPortalApiUrl = null
         }
     }
 
@@ -799,6 +969,8 @@ class WifiConnectionController(
     }
 
     companion object {
+        const val PORTAL_TRIGGER_URL = "http://connectivitycheck.gstatic.com/generate_204"
+
         fun suggestionStatusLabel(code: Int): String = when (code) {
             WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS -> "대기 목록 등록 완료"
             WifiManager.STATUS_NETWORK_SUGGESTIONS_ERROR_ADD_DUPLICATE -> "이미 대기 목록에 있음"

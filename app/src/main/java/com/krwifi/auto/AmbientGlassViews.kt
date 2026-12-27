@@ -33,9 +33,8 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Adaptive Light/Dark Theme Palette (Option 3: System Light/Dark Auto-Sync).
- * - Light mode: Pure white 100% opaque deck/sheets on soft cool-gray utility accents.
- * - Dark mode: Deep charcoal 100% opaque deck/sheets with crisp WCAG AA contrast.
+ * Adaptive Light/Dark Theme Palette (System Light/Dark Auto-Sync + Track 1A Captive Portal Accent).
+ * - Preserves ShellDioramaStageView class name to prevent redeclaration with AtmosphereViews.kt.
  */
 data class ShellPalette(
     val isDark: Boolean,
@@ -54,6 +53,7 @@ data class ShellPalette(
     val accentScan: Int,
     val accentSecure: Int,
     val accentWarn: Int,
+    val accentPortalBtn: Int,
     val accentPaused: Int,
     val topPillFill: Int,
     val topPillText: Int,
@@ -84,6 +84,7 @@ object ShellTheme {
         accentScan = 0xFF3B82F6.toInt(),
         accentSecure = 0xFF059669.toInt(),
         accentWarn = 0xFFD97706.toInt(),
+        accentPortalBtn = 0xFFD97706.toInt(),
         accentPaused = 0xFF64748B.toInt(),
         topPillFill = 0xEBFFFFFF.toInt(),
         topPillText = 0xFF111827.toInt(),
@@ -107,17 +108,26 @@ object ShellTheme {
         accentScan = 0xFF60A5FA.toInt(),
         accentSecure = 0xFF10B981.toInt(),
         accentWarn = 0xFFF59E0B.toInt(),
+        accentPortalBtn = 0xFFD97706.toInt(),
         accentPaused = 0xFF64748B.toInt(),
         topPillFill = 0xCC141923.toInt(),
         topPillText = 0xFFF8FAFC.toInt(),
         topPillStroke = 0x26FFFFFF
     )
 
-    fun stateAccent(palette: ShellPalette, state: ConnectionVisualState, masterPaused: Boolean): Int = when (state) {
-        ConnectionVisualState.IDLE -> if (masterPaused) palette.accentPaused else palette.accentBlue
-        ConnectionVisualState.SCANNING -> palette.accentScan
-        ConnectionVisualState.SECURE_CONNECTED -> palette.accentSecure
-        ConnectionVisualState.OPEN_WARNING -> palette.accentWarn
+    fun stateAccent(
+        palette: ShellPalette,
+        state: ConnectionVisualState,
+        masterPaused: Boolean,
+        isCaptivePortal: Boolean = false
+    ): Int {
+        if (isCaptivePortal) return palette.accentWarn
+        return when (state) {
+            ConnectionVisualState.IDLE -> if (masterPaused) palette.accentPaused else palette.accentBlue
+            ConnectionVisualState.SCANNING -> palette.accentScan
+            ConnectionVisualState.SECURE_CONNECTED -> palette.accentSecure
+            ConnectionVisualState.OPEN_WARNING -> palette.accentWarn
+        }
     }
 
     fun roundedSurface(
@@ -160,7 +170,6 @@ object ShellTheme {
         return (accent and 0x00FFFFFF) or ((alpha and 0xFF) shl 24)
     }
 
-    /** Clean, single Korean venue label (decoupled slot ready for future DB categories). */
     fun cleanVenueLabel(venueId: String, fallbackLabel: String? = null): String {
         val mapped = when (venueId.lowercase()) {
             "rail" -> "고속철도"
@@ -188,7 +197,6 @@ object ShellTheme {
         return cleaned.ifBlank { "주변 공간" }
     }
 
-    /** Attaches tactile 0.96x press spring animation + haptic feedback to any clickable view. */
     fun attachTactileSpring(view: View, pressedScale: Float = 0.96f) {
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
@@ -209,14 +217,9 @@ object ShellTheme {
     }
 }
 
-/**
- * Pluggable Diorama Stage Slot Registry.
- * - Decoupled from final category list: automatically resolves `diorama_<id>_*` first (future 3D dioramas),
- *   then existing `stage_<id>_*` WebPs in drawable-nodpi/, and falls back smoothly to rich atmospheric color gradients.
- */
 data class StageSlotVisual(
     val id: String,
-    val motionType: String, // "transit" | "steam" | "ripple"
+    val motionType: String,
     val dayTop: Int,
     val dayBottom: Int,
     val nightTop: Int,
@@ -241,22 +244,16 @@ object DioramaStageRegistry {
 
     fun of(venueId: String): StageSlotVisual = slots[venueId.lowercase()] ?: slots.getValue("open")
 
-    /**
-     * Resolves drawable layers dynamically so future 3D diorama WebPs (`diorama_<id>_day/night`)
-     * drop in with zero Kotlin code changes, falling back to existing `stage_<id>_*` assets.
-     */
     fun candidateLayerGroups(venueId: String, isDark: Boolean): List<List<String>> {
         val id = venueId.lowercase()
         val suffix = if (isDark) "night" else "day"
         val altSuffix = if (isDark) "day" else "night"
         val groups = ArrayList<List<String>>()
 
-        // Priority 1: Future dedicated 3D Diorama WebP slot (single file)
         groups.add(listOf("diorama_${id}_$suffix"))
         groups.add(listOf("diorama_${id}"))
         groups.add(listOf("diorama_${id}_$altSuffix"))
 
-        // Priority 2: Existing real WebP stage assets in drawable-nodpi/
         if (id == "subway") {
             groups.add(listOf("stage_subway_tunnel_$suffix", "stage_subway_psd_$suffix", "stage_subway_fg_$suffix"))
             groups.add(listOf("stage_subway_tunnel_$altSuffix", "stage_subway_psd_$altSuffix", "stage_subway_fg_$altSuffix"))
@@ -269,10 +266,7 @@ object DioramaStageRegistry {
 }
 
 /**
- * Upper 55% Full-Bleed Diorama Stage View with Always-Alive Lightweight 120Hz Motion:
- * - Continuous subtle breathing zoom (1.00x <-> 1.045x) so the diorama feels alive even when IDLE/CONNECTED.
- * - Venue-matched minimalist luminous overlay (transit light trails / cafe steam curves / Wi-Fi ripples).
- * - Smooth 350ms crossfade between venues & automatic lifecycle pause when app goes to background.
+ * Upper 55% Full-Bleed Diorama Stage View (named ShellDioramaStageView to avoid AtmosphereViews conflict).
  */
 class ShellDioramaStageView(context: Context) : View(context) {
     private val appContext = context.applicationContext
@@ -301,6 +295,7 @@ class ShellDioramaStageView(context: Context) : View(context) {
     private var activeDark: Boolean = false
     private var activeState: ConnectionVisualState = ConnectionVisualState.IDLE
     private var activeMasterPaused: Boolean = false
+    private var activeCaptivePortal: Boolean = false
     private var activeMotionType: String = "ripple"
 
     private var currTopColor: Int = DioramaStageRegistry.of("open").dayTop
@@ -311,7 +306,6 @@ class ShellDioramaStageView(context: Context) : View(context) {
     private var currBitmap: Bitmap? = null
     private var crossfadeFraction: Float = 1f
 
-    // Always-alive ambient clock (0f..1f looping smoothly)
     private var ambientPhase: Float = 0f
     private var ambientAnimator: ValueAnimator? = null
     private var crossfadeAnimator: ValueAnimator? = null
@@ -333,20 +327,24 @@ class ShellDioramaStageView(context: Context) : View(context) {
         state: ConnectionVisualState,
         isDark: Boolean,
         masterPaused: Boolean,
+        isCaptivePortal: Boolean = false,
         animate: Boolean = true
     ) {
         val slot = DioramaStageRegistry.of(venueId)
         activeState = state
         activeMasterPaused = masterPaused
+        activeCaptivePortal = isCaptivePortal
         activeMotionType = slot.motionType
 
         val targetTop = if (isDark) slot.nightTop else slot.dayTop
         val targetBottom = if (isDark) slot.nightBottom else slot.dayBottom
-        val targetAccent = when (state) {
-            ConnectionVisualState.SECURE_CONNECTED -> 0xFF10B981.toInt()
-            ConnectionVisualState.OPEN_WARNING -> 0xFFF59E0B.toInt()
-            ConnectionVisualState.SCANNING -> 0xFF60A5FA.toInt()
-            ConnectionVisualState.IDLE -> if (masterPaused) 0xFF64748B.toInt() else slot.accentColor
+        val targetAccent = when {
+            isCaptivePortal -> 0xFFF59E0B.toInt()
+            state == ConnectionVisualState.SECURE_CONNECTED -> 0xFF10B981.toInt()
+            state == ConnectionVisualState.OPEN_WARNING -> 0xFFF59E0B.toInt()
+            state == ConnectionVisualState.SCANNING -> 0xFF60A5FA.toInt()
+            masterPaused -> 0xFF64748B.toInt()
+            else -> slot.accentColor
         }
 
         if (targetTop != currTopColor || targetBottom != currBottomColor || targetAccent != currAccent) {
@@ -382,7 +380,8 @@ class ShellDioramaStageView(context: Context) : View(context) {
         activeVenueId = venueId
         activeDark = isDark
 
-        val cacheKey = "${venueId.lowercase()}:${if (isDark) "dark" else "light"}"
+        val modeKey = if (isDark) "dark" else "light"
+        val cacheKey = "${venueId.lowercase()}:$modeKey"
         val cached = bitmapCache.get(cacheKey)
         if (cached != null && !cached.isRecycled) {
             applyNewBitmap(cached, animate)
@@ -485,7 +484,6 @@ class ShellDioramaStageView(context: Context) : View(context) {
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        // 1. Atmospheric gradient base (also serves as clean fallback when a category has no image yet)
         val wave = sin(ambientPhase * 2.0 * PI).toFloat()
         bgPaint.shader = LinearGradient(
             0f, 0f, w * 0.25f, h,
@@ -495,7 +493,6 @@ class ShellDioramaStageView(context: Context) : View(context) {
         )
         canvas.drawRect(0f, 0f, w, h, bgPaint)
 
-        // Subtle drifting ambient orb behind fallback / empty diorama slots
         if (currBitmap == null && prevBitmap == null) {
             fxFillPaint.shader = RadialGradient(
                 w * (0.5f + 0.08f * wave),
@@ -509,7 +506,6 @@ class ShellDioramaStageView(context: Context) : View(context) {
             fxFillPaint.shader = null
         }
 
-        // 2. Full-bleed Diorama Bitmap with subtle living breathing zoom (1.00x <-> 1.045x)
         val breathScale = if (activeMasterPaused && activeState == ConnectionVisualState.IDLE) {
             1.005f
         } else {
@@ -526,7 +522,6 @@ class ShellDioramaStageView(context: Context) : View(context) {
             drawBreathingCenterCrop(canvas, curr, w, h, breathScale, photoPaintCurr)
         }
 
-        // 3. Minimalist Top Vignette ONLY (0..22%) for crisp status bar & venue pill legibility
         vignettePaint.shader = LinearGradient(
             0f, 0f, 0f, h * 0.24f,
             intArrayOf(0x8A080C14.toInt(), 0x28080C14, Color.TRANSPARENT),
@@ -535,7 +530,6 @@ class ShellDioramaStageView(context: Context) : View(context) {
         )
         canvas.drawRect(0f, 0f, w, h * 0.24f, vignettePaint)
 
-        // 4. Lightweight Venue-Responsive Ambient Motion Overlay (120Hz, zero clutter)
         if (!(activeMasterPaused && activeState == ConnectionVisualState.IDLE)) {
             drawAmbientOverlay(canvas, w, h)
         }
@@ -543,11 +537,11 @@ class ShellDioramaStageView(context: Context) : View(context) {
 
     private fun drawAmbientOverlay(canvas: Canvas, w: Float, h: Float) {
         val isBoost = activeState == ConnectionVisualState.SCANNING ||
-            activeState == ConnectionVisualState.SECURE_CONNECTED
+            activeState == ConnectionVisualState.SECURE_CONNECTED ||
+            activeCaptivePortal
 
         when (activeMotionType) {
             "transit" -> {
-                // Sleek gliding light streaks (subway/KTX wind-light motion)
                 val speed = if (isBoost) 2f else 1f
                 for (i in 0..2) {
                     val p = ((ambientPhase * speed + i * 0.33f) % 1f)
@@ -567,7 +561,6 @@ class ShellDioramaStageView(context: Context) : View(context) {
                 fxPaint.shader = null
             }
             "steam" -> {
-                // Delicate translucent rising steam ribbons for cafe scenes
                 for (i in 0..1) {
                     val p = (ambientPhase + i * 0.5f) % 1f
                     val baseX = w * (0.44f + i * 0.14f)
@@ -588,17 +581,17 @@ class ShellDioramaStageView(context: Context) : View(context) {
                 }
             }
             else -> {
-                // Gentle breathing signal ripples centered smoothly in the diorama air space
                 val cx = w * 0.5f
                 val cy = h * 0.48f
                 val maxR = min(w, h) * 0.30f
-                val rings = if (activeState == ConnectionVisualState.SCANNING) 3 else 2
+                val rings = if (activeState == ConnectionVisualState.SCANNING || activeCaptivePortal) 3 else 2
+                val ringBaseColor = if (activeCaptivePortal) 0xFFFDE68A.toInt() else 0xFFFFFFFF.toInt()
                 for (i in 0 until rings) {
                     val p = (ambientPhase * (if (isBoost) 2f else 1f) + i.toFloat() / rings) % 1f
                     val r = maxR * (0.28f + 0.72f * p)
                     val alpha = ((1f - p) * (if (isBoost) 105f else 68f)).toInt().coerceIn(0, 120)
                     fxPaint.shader = null
-                    fxPaint.color = ShellTheme.tintedFill(0xFFFFFFFF.toInt(), alpha)
+                    fxPaint.color = ShellTheme.tintedFill(ringBaseColor, alpha)
                     fxPaint.strokeWidth = 1.8f * density
                     canvas.drawCircle(cx, cy, r, fxPaint)
                 }
@@ -649,9 +642,6 @@ class ShellDioramaStageView(context: Context) : View(context) {
     }
 }
 
-/**
- * Minimal single-stroke 24dp vector venue symbols (Material Symbols style, zero library dependency).
- */
 class VenueSymbolIconView(context: Context) : View(context) {
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -768,7 +758,6 @@ class VenueSymbolIconView(context: Context) : View(context) {
     }
 }
 
-/** Crisp programmatic Settings gear icon supporting adaptive Light/Dark tint. */
 class SettingsGearIconView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
