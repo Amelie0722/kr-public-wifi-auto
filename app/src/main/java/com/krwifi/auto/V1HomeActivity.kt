@@ -72,7 +72,7 @@ class V1HomeActivity : Activity() {
     private var dbSource: String = "내장"
     private var dbVersion: String = ""
     private var activeFilterKey: String = FILTER_ALL
-    private var reviewSectionCollapsed: Boolean = true
+    private var sheetCollapsed: Boolean = true
     private var lastSnapshot: WifiConnectionController.LiveWifiSnapshot? = null
     private var pendingConnectAfterPermission = false
     private var pendingAutoArmAfterPermission = false
@@ -92,11 +92,13 @@ class V1HomeActivity : Activity() {
     private lateinit var secondaryLeftBtn: TextView
     private lateinit var secondaryRightBtn: TextView
 
+    private lateinit var sheetSpacer: View
     private lateinit var sheetContainer: LinearLayout
     private lateinit var sheetTitleView: TextView
     private lateinit var sheetMetaView: TextView
+    private lateinit var sheetChevronView: TextView
+    private lateinit var sheetScroll: ScrollView
     private lateinit var sheetOpenSwitch: Switch
-    private lateinit var portalGuideCard: LinearLayout
     private lateinit var sheetResetBtn: TextView
     private lateinit var filterRow: LinearLayout
     private lateinit var profileListContainer: LinearLayout
@@ -498,36 +500,49 @@ class V1HomeActivity : Activity() {
             )
         )
 
+        // Spacer pushes collapsed 1-line bottom sheet bar to bottom of screen
+        sheetSpacer = View(this)
+        mainColumn.addView(
+            sheetSpacer,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        )
+
         // Lower One UI Dark Bottom Sheet (#101012)
         sheetContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = topRoundedDrawable(density, COLOR_BG_SHEET, topRadiusDp = 26f)
-            setPadding(0, dp(10), 0, 0)
+            setPadding(0, dp(4), 0, 0)
         }
         initialSheetLeft = sheetContainer.paddingLeft
         initialSheetTop = sheetContainer.paddingTop
         initialSheetRight = sheetContainer.paddingRight
         initialSheetBottom = sheetContainer.paddingBottom
 
-        val handleBar = View(this).apply {
-            background = pillDrawable(density, COLOR_HANDLE)
-        }
-        sheetContainer.addView(
-            handleBar,
-            LinearLayout.LayoutParams(dp(36), dp(4)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = dp(12)
-            }
-        )
-
-        // Section Header (Title 20sp Bold + Subtitle 13sp)
+        // Tap-to-toggle 1-line summary header (replaces non-draggable fake handle bar)
         val sheetHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                sheetCollapsed = !sheetCollapsed
+                applySheetCollapsedState()
+                updateSummaries()
+            }
+        }
+        val sheetHeaderTextCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(2), dp(16), dp(12))
         }
         sheetTitleView = TextView(this).apply {
-            text = "공공 Wi-Fi"
-            textSize = 20f
+            text = "공공 Wi-Fi 자동 연결 대기"
+            textSize = 16f
             setTextColor(COLOR_TEXT_PRIMARY)
             setTypeface(null, Typeface.BOLD)
             setSingleLine(true)
@@ -539,20 +554,37 @@ class V1HomeActivity : Activity() {
             setTextColor(COLOR_TEXT_SECONDARY)
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
         }
-        sheetHeader.addView(sheetTitleView)
-        sheetHeader.addView(
+        sheetHeaderTextCol.addView(sheetTitleView)
+        sheetHeaderTextCol.addView(
             sheetMetaView,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(4) }
+            ).apply { topMargin = dp(2) }
         )
+        sheetChevronView = TextView(this).apply {
+            text = "▾"
+            textSize = 18f
+            setTextColor(COLOR_TEXT_SECONDARY)
+            gravity = Gravity.CENTER
+            minimumWidth = dp(32)
+            minimumHeight = dp(32)
+        }
+        sheetHeader.addView(
+            sheetHeaderTextCol,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        )
+        sheetHeader.addView(sheetChevronView)
         sheetContainer.addView(sheetHeader)
 
-        val sheetScroll = ScrollView(this).apply {
+        sheetScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             clipToPadding = false
+            visibility = View.GONE
         }
         val sheetBody = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -613,39 +645,6 @@ class V1HomeActivity : Activity() {
             ).apply { bottomMargin = dp(10) }
         )
 
-        // Preserved f12036f 3-line Galaxy portal guide card directly below open Wi-Fi toggle
-        portalGuideCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = roundedDrawable(density, COLOR_BG_CARD, radiusDp = 22f)
-            visibility = if (!excludeOpenWifi) View.VISIBLE else View.GONE
-            addView(TextView(this@V1HomeActivity).apply {
-                text = "공공 Wi-Fi 로그인 화면이 안 뜰 때 (Galaxy 설정)"
-                textSize = 14f
-                setTextColor(COLOR_TEXT_PRIMARY)
-                setTypeface(null, Typeface.BOLD)
-            })
-            addView(
-                TextView(this@V1HomeActivity).apply {
-                    text = "1. 지능형 Wi-Fi > '모바일 데이터로 전환' 끄기\n2. 지능형 Wi-Fi > '더 나은 Wi-Fi로 전환' 끄기\n3. 기타 연결 설정 > '개인 DNS' 자동 유지"
-                    textSize = 13f
-                    setTextColor(COLOR_TEXT_SECONDARY)
-                    setLineSpacing(0f, 1.3f)
-                },
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(8) }
-            )
-        }
-        sheetBody.addView(
-            portalGuideCard,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
-        )
-
         // Reset manual exclusions button (visible ONLY when manualExcludedCount > 0)
         sheetResetBtn = TextView(this).apply {
             text = "제외 설정 초기화"
@@ -697,7 +696,7 @@ class V1HomeActivity : Activity() {
             }
         )
 
-        // Main profile list + bottom B-plan collapsible review section
+        // Verified ready profile list
         profileListContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -723,8 +722,7 @@ class V1HomeActivity : Activity() {
             sheetContainer,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
+                ViewGroup.LayoutParams.WRAP_CONTENT
             )
         )
 
@@ -736,9 +734,29 @@ class V1HomeActivity : Activity() {
             )
         )
 
+        applySheetCollapsedState()
         // Apply safe fallback immediately so frame 0 has 0px status bar overlap.
         applyResolvedInsets(resolveStatusBarHeightFallbackPx(), 0)
         renderDynamicFilterChips()
+    }
+
+    private fun applySheetCollapsedState() {
+        sheetScroll.visibility = if (sheetCollapsed) View.GONE else View.VISIBLE
+        sheetMetaView.visibility = if (sheetCollapsed) View.GONE else View.VISIBLE
+        sheetChevronView.text = if (sheetCollapsed) "▾" else "▴"
+        sheetSpacer.visibility = if (sheetCollapsed) View.VISIBLE else View.GONE
+        sheetContainer.layoutParams = if (sheetCollapsed) {
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        } else {
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
     }
 
     private fun styleOneUiSwitch(sw: Switch) {
@@ -1345,23 +1363,25 @@ class V1HomeActivity : Activity() {
 
     private fun updateSummaries(buckets: ProfileBuckets = computeProfileBuckets()) {
         if (profiles.isEmpty()) {
-            sheetTitleView.text = "공공 Wi-Fi"
+            sheetTitleView.text = "공공 Wi-Fi 자동 연결 대기"
             sheetMetaView.text = "목록을 불러오고 있어요"
             sheetResetBtn.visibility = View.GONE
             return
         }
 
-        sheetTitleView.text = "공공 Wi-Fi (${buckets.activeReadyCount}/${buckets.totalCount})"
-        sheetMetaView.text = if (buckets.manualExcludedCount == 0) {
-            "바로 연결 ${buckets.activeReadyCount}곳 · 수동 확인 ${buckets.reviewProfiles.size}곳"
+        val readyTotal = buckets.mainProfiles.size
+        sheetTitleView.text = if (sheetCollapsed) {
+            "공공 Wi-Fi ${buckets.activeReadyCount}곳 자동 연결 대기"
         } else {
-            "바로 연결 ${buckets.activeReadyCount}곳 · 제외 ${buckets.manualExcludedCount}곳 · 수동 확인 ${buckets.reviewProfiles.size}곳"
+            "공공 Wi-Fi (${buckets.activeReadyCount}/$readyTotal)"
+        }
+        sheetMetaView.text = if (buckets.manualExcludedCount == 0) {
+            "바로 연결 ${buckets.activeReadyCount}곳"
+        } else {
+            "바로 연결 ${buckets.activeReadyCount}곳 · 제외 ${buckets.manualExcludedCount}곳"
         }
 
         sheetResetBtn.visibility = if (buckets.manualExcludedCount > 0) View.VISIBLE else View.GONE
-        if (::portalGuideCard.isInitialized) {
-            portalGuideCard.visibility = if (!excludeOpenWifi) View.VISIBLE else View.GONE
-        }
     }
 
     private fun buildDynamicFilterPairs(): List<Pair<String, String>> {
@@ -1371,7 +1391,7 @@ class V1HomeActivity : Activity() {
             FILTER_OPEN to "개방"
         )
         val seenCats = LinkedHashSet<String>()
-        for (p in profiles) {
+        for (p in computeProfileBuckets().mainProfiles) {
             val cat = p.category.trim().lowercase()
             if (cat.isNotEmpty()) seenCats.add(cat)
         }
@@ -1473,12 +1493,8 @@ class V1HomeActivity : Activity() {
             buckets.mainProfiles.filter { matchesActiveFilter(it) },
             domains
         )
-        val filteredReview = sortProfilesForDisplay(
-            buckets.reviewProfiles.filter { matchesActiveFilter(it) },
-            domains
-        )
 
-        if (filteredMain.isEmpty() && filteredReview.isEmpty()) {
+        if (filteredMain.isEmpty()) {
             val empty = TextView(this).apply {
                 text = "표시할 Wi-Fi가 없어요."
                 textSize = 14f
@@ -1499,90 +1515,6 @@ class V1HomeActivity : Activity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(10) }
             )
-        }
-
-        // B-plan collapsible '수동 설정·확인 필요' section fixed at bottom of main list
-        if (buckets.reviewProfiles.isNotEmpty() && filteredReview.isNotEmpty()) {
-            val reviewCount = filteredReview.size
-            val arrow = if (reviewSectionCollapsed) "▾" else "▴"
-
-            val divider = View(this).apply {
-                setBackgroundColor(COLOR_DIVIDER_CHIP)
-            }
-            if (filteredMain.isNotEmpty()) {
-                profileListContainer.addView(
-                    divider,
-                    LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        dp(1).coerceAtLeast(1)
-                    ).apply {
-                        topMargin = dp(6)
-                        bottomMargin = dp(12)
-                    }
-                )
-            }
-
-            val collapseHeader = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(52)
-                setPadding(dp(16), dp(14), dp(16), dp(14))
-                background = roundedDrawable(
-                    density,
-                    COLOR_BG_CARD,
-                    radiusDp = 22f,
-                    strokeColor = COLOR_DIVIDER_CHIP,
-                    strokeWidthDp = 1f
-                )
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    reviewSectionCollapsed = !reviewSectionCollapsed
-                    renderProfileCards()
-                }
-            }
-            val headerDot = View(this).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(COLOR_WARN_AMBER)
-                }
-            }
-            collapseHeader.addView(
-                headerDot,
-                LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(10) }
-            )
-            val headerText = TextView(this).apply {
-                text = "수동 설정·확인 필요 (${reviewCount}곳) $arrow"
-                textSize = 15f
-                setTextColor(COLOR_TEXT_PRIMARY)
-                setTypeface(null, Typeface.BOLD)
-                setSingleLine(true)
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            collapseHeader.addView(
-                headerText,
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            )
-            profileListContainer.addView(
-                collapseHeader,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10) }
-            )
-
-            if (!reviewSectionCollapsed) {
-                for (p in filteredReview) {
-                    profileListContainer.addView(
-                        buildProfileCard(p, domains, density, isReviewItem = true),
-                        LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { bottomMargin = dp(10) }
-                    )
-                }
-            }
         }
 
         requestInsetsSync()
@@ -1726,66 +1658,6 @@ class V1HomeActivity : Activity() {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(6) }
-            )
-        }
-
-        if (p.authType == "EAP_PEAP" && p.tier == 3) {
-            val actionRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val domainBtn = TextView(this).apply {
-                text = if (needsDomain) "보안 주소 입력" else "보안 주소: ${localDomain.orEmpty()}"
-                textSize = 13f
-                setTextColor(COLOR_ACCENT_BLUE)
-                setTypeface(null, Typeface.BOLD)
-                minimumHeight = dp(48)
-                gravity = Gravity.CENTER
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                background = pillDrawable(density, tintedFill(COLOR_ACCENT_BLUE, 0x22))
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    showDomainInputDialog(p) {
-                        updateSummaries()
-                        renderProfileCards()
-                        lastSnapshot?.let { snap -> applyLiveSnapshot(snap) }
-                    }
-                }
-            }
-            val copyBtn = TextView(this).apply {
-                text = "접속 정보 복사"
-                textSize = 13f
-                setTextColor(COLOR_TEXT_SECONDARY)
-                minimumHeight = dp(48)
-                gravity = Gravity.CENTER
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                background = pillDrawable(density, COLOR_DIVIDER_CHIP)
-                isClickable = true
-                isFocusable = true
-                setOnClickListener {
-                    it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    val payload = "Wi-Fi 이름: ${p.ssid}\n아이디: ${p.identity.orEmpty()}\n비밀번호: ${p.effectivePassword().orEmpty()}"
-                    val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("KRWiFi", payload))
-                    toast("${p.ssid} 접속 정보를 복사했어요.")
-                }
-            }
-            actionRow.addView(domainBtn)
-            actionRow.addView(
-                copyBtn,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginStart = dp(8) }
-            )
-            card.addView(
-                actionRow,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(10) }
             )
         }
 
@@ -1946,6 +1818,39 @@ class V1HomeActivity : Activity() {
         })
         body.addView(
             utilGroup,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16) }
+        )
+
+        // Moved from home sheet: read-only 3-line Galaxy portal guide card (#17171A)
+        body.addView(makeSectionLabel("연결 안내"))
+        val galaxyGuideCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = roundedDrawable(density, COLOR_BG_CARD, radiusDp = 22f)
+            addView(TextView(this@V1HomeActivity).apply {
+                text = "공공 Wi-Fi 로그인 화면이 안 뜰 때 (Galaxy 설정)"
+                textSize = 14f
+                setTextColor(COLOR_TEXT_PRIMARY)
+                setTypeface(null, Typeface.BOLD)
+            })
+            addView(
+                TextView(this@V1HomeActivity).apply {
+                    text = "1. 지능형 Wi-Fi > '모바일 데이터로 전환' 끄기\n2. 지능형 Wi-Fi > '더 나은 Wi-Fi로 전환' 끄기\n3. 기타 연결 설정 > '개인 DNS' 자동 유지"
+                    textSize = 13f
+                    setTextColor(COLOR_TEXT_SECONDARY)
+                    setLineSpacing(0f, 1.3f)
+                },
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
+            )
+        }
+        body.addView(
+            galaxyGuideCard,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -2117,8 +2022,14 @@ class V1HomeActivity : Activity() {
             excludeOpenWifi = excludeOpenWifi,
             excludedCount = computeProfileBuckets().manualExcludedCount
         ) { report ->
+            val buckets = computeProfileBuckets()
+            val uiSection = buildString {
+                appendLine("ui_home_visible=${buckets.mainProfiles.size} ui_hidden_unverified=${buckets.reviewProfiles.size}")
+                append("ui_sheet_collapsed=$sheetCollapsed ui_top_inset_px=$topInsetPx ui_galaxy_guide_loc=settings")
+            }
+            val fullText = report.formattedText.trimEnd() + "\n" + uiSection
             val tv = TextView(this).apply {
-                text = report.formattedText
+                text = fullText
                 textSize = 13f
                 setTextColor(COLOR_TEXT_PRIMARY)
                 setPadding(dp(18), dp(14), dp(18), dp(18))
@@ -2132,7 +2043,7 @@ class V1HomeActivity : Activity() {
                 .setView(scroll)
                 .setPositiveButton("결과 복사") { _, _ ->
                     val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("KRWiFi Status", report.formattedText))
+                    cm.setPrimaryClip(ClipData.newPlainText("KRWiFi Status", fullText))
                     toast("점검 결과를 복사했어요.")
                 }
                 .setNeutralButton("Wi-Fi 설정 열기") { _, _ ->
