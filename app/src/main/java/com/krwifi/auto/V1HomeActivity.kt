@@ -1071,6 +1071,7 @@ class V1HomeActivity : Activity() {
                     if (result.disarmedOs) {
                         autoArmEnabled = false
                         persistOptOutState()
+                        updateSummaries()
                         controller.refreshNow()
                         toast("연결을 끊고 자동 연결을 일시 중지했어요.")
                     } else {
@@ -1370,15 +1371,21 @@ class V1HomeActivity : Activity() {
         }
 
         val readyTotal = buckets.mainProfiles.size
-        sheetTitleView.text = if (sheetCollapsed) {
-            "공공 Wi-Fi ${buckets.activeReadyCount}곳 자동 연결 대기"
-        } else {
-            "공공 Wi-Fi (${buckets.activeReadyCount}/$readyTotal)"
+        sheetTitleView.text = when {
+            !autoArmEnabled && sheetCollapsed -> "자동 연결 일시 정지됨 · 눌러서 다시 켜기"
+            !autoArmEnabled -> "자동 연결 일시 정지됨 (${buckets.activeReadyCount}/$readyTotal)"
+            sheetCollapsed -> "공공 Wi-Fi ${buckets.activeReadyCount}곳 자동 연결 대기"
+            else -> "공공 Wi-Fi (${buckets.activeReadyCount}/$readyTotal)"
         }
-        sheetMetaView.text = if (buckets.manualExcludedCount == 0) {
-            "바로 연결 ${buckets.activeReadyCount}곳"
-        } else {
-            "바로 연결 ${buckets.activeReadyCount}곳 · 제외 ${buckets.manualExcludedCount}곳"
+        sheetMetaView.text = when {
+            !autoArmEnabled && buckets.manualExcludedCount == 0 ->
+                "일시 정지 · 대기 ${buckets.activeReadyCount}곳"
+            !autoArmEnabled ->
+                "일시 정지 · 대기 ${buckets.activeReadyCount}곳 · 제외 ${buckets.manualExcludedCount}곳"
+            buckets.manualExcludedCount == 0 ->
+                "바로 연결 ${buckets.activeReadyCount}곳"
+            else ->
+                "바로 연결 ${buckets.activeReadyCount}곳 · 제외 ${buckets.manualExcludedCount}곳"
         }
 
         sheetResetBtn.visibility = if (buckets.manualExcludedCount > 0) View.VISIBLE else View.GONE
@@ -1509,7 +1516,7 @@ class V1HomeActivity : Activity() {
 
         for (p in filteredMain) {
             profileListContainer.addView(
-                buildProfileCard(p, domains, density, isReviewItem = false),
+                buildProfileCard(p, domains, density),
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1523,8 +1530,7 @@ class V1HomeActivity : Activity() {
     private fun buildProfileCard(
         p: Profile,
         domains: Map<String, String>,
-        density: Float,
-        isReviewItem: Boolean
+        density: Float
     ): LinearLayout {
         val blockedByOpenToggle = excludeOpenWifi && p.authType == "OPEN"
         val normSsid = SkinMatchResolver.normalizeSsid(p.ssid)
@@ -1646,20 +1652,6 @@ class V1HomeActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
         )
-
-        if (isReviewItem && unverifiedOff) {
-            card.addView(
-                TextView(this).apply {
-                    text = "현장 확인 전 기본 꺼짐 · 스위치를 켜면 바로 연결해요"
-                    textSize = 12f
-                    setTextColor(COLOR_TEXT_CAPTION)
-                },
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(6) }
-            )
-        }
 
         return card
     }
@@ -2023,9 +2015,12 @@ class V1HomeActivity : Activity() {
             excludedCount = computeProfileBuckets().manualExcludedCount
         ) { report ->
             val buckets = computeProfileBuckets()
+            val excludedText = if (excludedIds.isEmpty()) "none" else excludedIds.sorted().joinToString(",")
+            val portalDetected = lastSnapshot?.isCaptivePortal == true
             val uiSection = buildString {
                 appendLine("ui_home_visible=${buckets.mainProfiles.size} ui_hidden_unverified=${buckets.reviewProfiles.size}")
-                append("ui_sheet_collapsed=$sheetCollapsed ui_top_inset_px=$topInsetPx ui_galaxy_guide_loc=settings")
+                appendLine("ui_sheet_collapsed=$sheetCollapsed ui_top_inset_px=$topInsetPx ui_galaxy_guide_loc=settings")
+                append("ui_auto_arm_enabled=$autoArmEnabled ui_excluded_ids=$excludedText ui_portal_detected=$portalDetected")
             }
             val fullText = report.formattedText.trimEnd() + "\n" + uiSection
             val tv = TextView(this).apply {
