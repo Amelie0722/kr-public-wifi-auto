@@ -85,6 +85,7 @@ class V1HomeActivity : Activity() {
     private lateinit var statusBadgeText: TextView
     private lateinit var heroTitleView: TextView
     private lateinit var heroSubView: TextView
+    private lateinit var portalGuideCard: LinearLayout
     private lateinit var primaryActionBtn: TextView
     private lateinit var secondaryRow: LinearLayout
     private lateinit var secondaryLeftBtn: TextView
@@ -116,7 +117,12 @@ class V1HomeActivity : Activity() {
 
         autoArmEnabled = uiPrefs.getBoolean(KEY_AUTO_ARM_ENABLED, true)
         excludeOpenWifi = uiPrefs.getBoolean(KEY_EXCLUDE_OPEN_WIFI, false)
-        excludedIds.addAll(uiPrefs.getStringSet(KEY_EXCLUDED_IDS, emptySet()).orEmpty())
+        if (uiPrefs.contains(KEY_EXCLUDED_IDS)) {
+            excludedIds.addAll(uiPrefs.getStringSet(KEY_EXCLUDED_IDS, emptySet()).orEmpty())
+        } else {
+            profiles.filter { it.verificationStatus == "needs_field_verification" && it.authType != "OPEN" }
+                .forEach { excludedIds.add(it.id) }
+        }
         SkinMatchResolver.clearManualChipOverride()
 
         controller = WifiConnectionController(this) { msg ->
@@ -316,6 +322,32 @@ class V1HomeActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(4) })
+
+        portalGuideCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            background = ShellTheme.roundedSurface(density, palette.cardSurface, radiusDp = 16f)
+            visibility = if (!excludeOpenWifi) View.VISIBLE else View.GONE
+            addView(TextView(this@V1HomeActivity).apply {
+                text = "공공 Wi-Fi 로그인 화면이 안 뜰 때 (Galaxy 설정)"
+                textSize = 13f
+                setTextColor(palette.textPrimary)
+                setTypeface(null, Typeface.BOLD)
+            })
+            addView(TextView(this@V1HomeActivity).apply {
+                text = "1. 지능형 Wi-Fi > '모바일 데이터로 전환' 끄기\n2. 지능형 Wi-Fi > '더 나은 Wi-Fi로 전환' 끄기\n3. 기타 연결 설정 > '개인 DNS' 자동 유지"
+                textSize = 12f
+                setTextColor(palette.textSecondary)
+                setLineSpacing(0f, 1.25f)
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) })
+        }
+        controlDeck.addView(portalGuideCard, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10) })
 
         controlDeck.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
 
@@ -1154,6 +1186,9 @@ class V1HomeActivity : Activity() {
         sheetTitleView.text = "공공 Wi-Fi (${osCount}/${profiles.size})"
         sheetMetaView.text = "${modePrefix}바로 연결 ${summary.eligible.size}곳 · 보안 주소 필요 ${summary.missingDomainEap.size}곳"
         sheetResetBtn.visibility = if (excludedIds.isNotEmpty() || excludeOpenWifi) View.VISIBLE else View.GONE
+        if (::portalGuideCard.isInitialized) {
+            portalGuideCard.visibility = if (!excludeOpenWifi) View.VISIBLE else View.GONE
+        }
     }
 
     private fun buildDynamicFilterPairs(): List<Pair<String, String>> {
@@ -1267,11 +1302,11 @@ class V1HomeActivity : Activity() {
 
         for (p in filtered) {
             val blockedByOpenToggle = excludeOpenWifi && p.authType == "OPEN"
-            val isEnabledNow = !excludedIds.contains(p.id) && !blockedByOpenToggle
             val normSsid = SkinMatchResolver.normalizeSsid(p.ssid)
             val rssi = normSsid?.let { nearbySignals[it] }
             val localDomain = domains[p.id] ?: p.domainSuffix
             val needsDomain = p.authType == "EAP_PEAP" && p.tier == 3 && localDomain.isNullOrBlank()
+            val isEnabledNow = !excludedIds.contains(p.id) && !blockedByOpenToggle && !needsDomain
             val armedInOs = normSsid != null && osSsids.contains(normSsid)
 
             val card = LinearLayout(this).apply {
@@ -1295,7 +1330,11 @@ class V1HomeActivity : Activity() {
                 ellipsize = TextUtils.TruncateAt.END
             }
             val subView = TextView(this).apply {
-                text = "${p.displayName} · ${p.provider}"
+                text = if (p.provider.isBlank() || p.displayName.contains(p.provider) || p.provider.contains(p.displayName)) {
+                    p.displayName
+                } else {
+                    "${p.displayName} · ${p.provider}"
+                }
                 textSize = 12f
                 setTextColor(palette.textMuted)
                 setSingleLine(true)
@@ -1318,6 +1357,15 @@ class V1HomeActivity : Activity() {
                     if (checked && blockedByOpenToggle) {
                         toast("위 '비밀번호 없는 Wi-Fi 포함'을 먼저 켜 주세요.")
                         btn.isChecked = false
+                        return@setOnCheckedChangeListener
+                    }
+                    if (checked && needsDomain) {
+                        btn.isChecked = false
+                        toast("보안 주소(도메인)를 먼저 입력해 주세요.")
+                        showDomainInputDialog(p) {
+                            updateSummaries()
+                            renderProfileCards()
+                        }
                         return@setOnCheckedChangeListener
                     }
                     if (checked) excludedIds.remove(p.id) else excludedIds.add(p.id)

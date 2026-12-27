@@ -124,9 +124,9 @@
     {
       "id": "seven-wifi",
       "ssid": "Seven_wifi",
-      "displayName": "세븐일레븐 Wi-Fi 후보",
+      "displayName": "세븐일레븐 Wi-Fi",
       "category": "brand",
-      "provider": "세븐일레븐 후보",
+      "provider": "세븐일레븐(현장 확인 필요)",
       "authType": "WPA2_PSK",
       "tier": "2",
       "identity": null,
