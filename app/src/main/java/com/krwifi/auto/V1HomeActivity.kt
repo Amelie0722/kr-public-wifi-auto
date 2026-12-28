@@ -365,16 +365,17 @@ class V1HomeActivity : Activity() {
         bottomInsetPx = safeBottom
 
         val targetHeroTop = initialHeroTop + safeTop + dp(16)
+        val targetHeroBottom = (if (isPreviewBarVisible) dp(148) else dp(76)) + safeBottom
         if (heroSection.paddingTop != targetHeroTop ||
             heroSection.paddingLeft != initialHeroLeft ||
             heroSection.paddingRight != initialHeroRight ||
-            heroSection.paddingBottom != initialHeroBottom
+            heroSection.paddingBottom != targetHeroBottom
         ) {
             heroSection.setPadding(
                 initialHeroLeft,
                 targetHeroTop,
                 initialHeroRight,
-                initialHeroBottom
+                targetHeroBottom
             )
         }
 
@@ -456,6 +457,8 @@ class V1HomeActivity : Activity() {
 
         rootContainer = FrameLayout(this).apply {
             setBackgroundColor(COLOR_BG_ROOT)
+            clipChildren = false
+            clipToPadding = false
         }
 
         skylineView = SkylineBPlusView(this)
@@ -470,12 +473,16 @@ class V1HomeActivity : Activity() {
         mainColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.TRANSPARENT)
+            clipChildren = false
+            clipToPadding = false
         }
 
-        // Upper single-column One UI Hero section (#000000)
+        // Upper single-column One UI Hero section
         heroSection = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), 0, dp(16), dp(16))
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(16), 0, dp(16), dp(76))
         }
         initialHeroLeft = heroSection.paddingLeft
         initialHeroTop = heroSection.paddingTop
@@ -581,15 +588,14 @@ class V1HomeActivity : Activity() {
 
         dioramaView = DioramaWorldView(this).apply {
             setPadding(dp(4), 0, dp(4), 0)
+            minimumHeight = dp(240)
         }
-        val dioramaTargetH = (resources.displayMetrics.heightPixels * 0.46f)
-            .toInt()
-            .coerceIn(dp(350), dp(430))
         heroSection.addView(
             dioramaView,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dioramaTargetH
+                0,
+                1f
             ).apply { topMargin = dp(4) }
         )
 
@@ -708,18 +714,18 @@ class V1HomeActivity : Activity() {
             heroSection,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                0,
+                1f
             )
         )
 
-        // Spacer pushes collapsed 1-line bottom sheet bar to bottom of screen
+        // Spacer kept as zero-height anchor (heroSection reserves bottom bar padding dynamically)
         sheetSpacer = View(this)
         mainColumn.addView(
             sheetSpacer,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
+                0
             )
         )
 
@@ -1306,6 +1312,7 @@ class V1HomeActivity : Activity() {
         isPreviewBarVisible = true
         sheetContainer.visibility = View.GONE
         if (::homeQuickChip.isInitialized) homeQuickChip.visibility = View.GONE
+        applyResolvedInsets(topInsetPx, bottomInsetPx)
         previewBarContainer.setPadding(dp(14), dp(10), dp(14), dp(12) + bottomInsetPx)
         previewBarContainer.layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1337,6 +1344,7 @@ class V1HomeActivity : Activity() {
 
         if (!isPreviewBarVisible) return
         isPreviewBarVisible = false
+        applyResolvedInsets(topInsetPx, bottomInsetPx)
         previewBarContainer.animate().cancel()
         previewBarContainer.animate()
             .translationY(dp(48).toFloat())

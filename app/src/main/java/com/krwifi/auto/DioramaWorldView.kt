@@ -14,6 +14,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.os.SystemClock
 import android.util.AttributeSet
+import android.util.LruCache
 import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -92,6 +93,9 @@ class DioramaWorldView @JvmOverloads constructor(
     private val tempMatrix = ColorMatrix()
     private val combinedMatrix = ColorMatrix()
     private var lastFilterKey = -1
+
+    // Memory guard: keep at most 4 decoded bitmaps (current base/actor + previous swapped pair)
+    private val bitmapCache = LruCache<Int, Bitmap>(4)
 
     private var currentCategory: Category = Category.CITY
     private var pendingCategory: Category? = null
@@ -320,19 +324,19 @@ class DioramaWorldView @JvmOverloads constructor(
 
         when (cat) {
             Category.AIRPORT -> when (bucket) {
-                0 -> { toOffX = 0.06f; toOffY = 0.11f; toRot = 0f; toScale = 0.95f }
-                1 -> { toOffX = -0.01f; toOffY = 0.05f; toRot = 0f; toScale = 0.98f }
-                else -> { toOffX = -0.02f; toOffY = -0.21f; toRot = 11f; toScale = 1.0f }
+                0 -> { toOffX = 0.165f; toOffY = 0.088f; toRot = 0f; toScale = 1.0f }
+                1 -> { toOffX = 0.09f; toOffY = 0.075f; toRot = 0f; toScale = 1.02f }
+                else -> { toOffX = 0.04f; toOffY = -0.13f; toRot = 11f; toScale = 1.04f }
             }
             Category.BUS -> when (bucket) {
-                0 -> { toOffX = 0.02f; toOffY = 0.13f; toRot = 0f; toScale = 1.0f }
-                1 -> { toOffX = 0.02f; toOffY = 0.13f; toRot = 0f; toScale = 1.0f }
-                else -> { toOffX = 0.02f; toOffY = 0.13f; toRot = 0f; toScale = 1.0f }
+                0 -> { toOffX = 0.155f; toOffY = 0.055f; toRot = 0f; toScale = 1.0f }
+                1 -> { toOffX = 0.155f; toOffY = 0.055f; toRot = 0f; toScale = 1.0f }
+                else -> { toOffX = 0.155f; toOffY = 0.055f; toRot = 0f; toScale = 1.0f }
             }
             Category.RAIL -> when (bucket) {
-                0 -> { toOffX = 0.01f; toOffY = 0.09f; toRot = 0f; toScale = 1.0f }
-                1 -> { toOffX = 0.01f; toOffY = 0.09f; toRot = 0f; toScale = 1.0f }
-                else -> { toOffX = 0f; toOffY = 0f; toRot = 0f; toScale = 1.0f }
+                0 -> { toOffX = -0.185f; toOffY = 0.118f; toRot = 0f; toScale = 1.0f }
+                1 -> { toOffX = -0.185f; toOffY = 0.118f; toRot = 0f; toScale = 1.0f }
+                else -> { toOffX = -0.185f; toOffY = 0.118f; toRot = 0f; toScale = 1.0f }
             }
             else -> {
                 toOffX = 0f; toOffY = 0f; toRot = 0f; toScale = 1.0f
@@ -634,11 +638,18 @@ class DioramaWorldView @JvmOverloads constructor(
         }
     }
 
-    private fun loadBitmaps(category: Category) {
-        currentBaseBitmap = BitmapFactory.decodeResource(resources, category.baseResId)
-        currentActorBitmap = category.actorResId?.let {
-            BitmapFactory.decodeResource(resources, it)
+    private fun decodeCachedBitmap(resId: Int): Bitmap? {
+        bitmapCache.get(resId)?.let {
+            if (!it.isRecycled) return it
         }
+        val decoded = BitmapFactory.decodeResource(resources, resId) ?: return null
+        bitmapCache.put(resId, decoded)
+        return decoded
+    }
+
+    private fun loadBitmaps(category: Category) {
+        currentBaseBitmap = decodeCachedBitmap(category.baseResId)
+        currentActorBitmap = category.actorResId?.let { decodeCachedBitmap(it) }
         updateMeshVertices()
         invalidate()
     }
@@ -768,7 +779,7 @@ class DioramaWorldView @JvmOverloads constructor(
             }
         }
 
-        val actorW = s * 0.44f * baseScale * syncScaleX
+        val actorW = s * 0.38f * baseScale * syncScaleX
         val actorH = actorW * (actor.height.toFloat() / actor.width.toFloat()) * (syncScaleY / syncScaleX.coerceAtLeast(0.5f))
         val save = canvas.save()
         canvas.translate(ax, ay)
@@ -816,7 +827,7 @@ class DioramaWorldView @JvmOverloads constructor(
             }
         }
 
-        val actorW = s * 0.46f * currentMeshScaleX
+        val actorW = s * 0.37f * currentMeshScaleX
         val actorH = actorW * (actor.height.toFloat() / actor.width.toFloat()) * (currentMeshScaleY / currentMeshScaleX.coerceAtLeast(0.5f))
         val save = canvas.save()
         canvas.translate(ax, ay)
@@ -854,30 +865,30 @@ class DioramaWorldView @JvmOverloads constructor(
         var railAlpha = 1f
 
         if (bucket == 2) {
-            // High-speed continuous loop from upper-left (-0.34, -0.20) to lower-right (+0.34, +0.20)
+            // High-speed continuous loop aligned strictly to lower-left steel rail track
             val p = railLoopProgress
-            ax = cx + lerp(-0.34f, 0.34f, p) * s
-            ay = cy + lerp(-0.20f, 0.20f, p) * s
+            ax = cx + lerp(-0.425f, 0.055f, p) * s
+            ay = cy + lerp(-0.016f, 0.252f, p) * s
             railAlpha = when {
                 p < 0.18f -> (p / 0.18f).coerceIn(0f, 1f)
                 p > 0.82f -> ((1f - p) / 0.18f).coerceIn(0f, 1f)
                 else -> 1f
             }
-            // 5 cyan speed lines parallel to rail diagonal axis
+            // 5 cyan speed lines parallel to lower-left rail axis
             fxStrokePaint.strokeWidth = (2.0f * density).coerceAtLeast(1.6f)
             for (i in 0 until 5) {
                 val sp = (motionTimeSec * 1.45f + streakSeeds[i]) % 1f
-                val lx = cx + lerp(-0.36f, 0.32f, sp) * s
-                val ly = cy + lerp(-0.22f, 0.18f, sp) * s + streakOffsets[i] * s * 0.32f
+                val lx = cx + lerp(-0.42f, 0.04f, sp) * s
+                val ly = cy + lerp(-0.02f, 0.24f, sp) * s + streakOffsets[i] * s * 0.20f
                 val fade = sin(sp * PI.toFloat()).coerceIn(0f, 1f)
                 fxStrokePaint.color = Color.argb((fade * 140f).toInt().coerceIn(0, 170), 56, 189, 248)
-                canvas.drawLine(lx, ly, lx + s * 0.085f, ly + s * 0.049f, fxStrokePaint)
+                canvas.drawLine(lx, ly, lx + s * 0.080f, ly + s * 0.045f, fxStrokePaint)
             }
         } else if (bucket == 1) {
             ax += sin(motionTimeSec * 42f) * (0.8f * density)
         }
 
-        val actorW = s * 0.56f * (if (bucket == 2) 1f else currentMeshScaleX)
+        val actorW = s * 0.48f * (if (bucket == 2) 1f else currentMeshScaleX)
         val actorH = actorW * (actor.height.toFloat() / actor.width.toFloat()) *
             (if (bucket == 2) 1f else (currentMeshScaleY / currentMeshScaleX.coerceAtLeast(0.5f)))
         val save = canvas.save()
