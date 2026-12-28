@@ -103,6 +103,8 @@ class V1HomeActivity : Activity() {
     private lateinit var gearIconDrawable: GearIconDrawable
     private lateinit var heroTitleView: TextView
     private lateinit var heroSubView: TextView
+    private lateinit var telemetryHudPill: LinearLayout
+    private lateinit var telemetryDotView: View
     private lateinit var primaryActionBtn: TextView
     private lateinit var secondaryRow: LinearLayout
     private lateinit var secondaryLeftBtn: TextView
