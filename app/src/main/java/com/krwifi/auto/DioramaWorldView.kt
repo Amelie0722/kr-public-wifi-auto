@@ -874,44 +874,41 @@ class DioramaWorldView @JvmOverloads constructor(
         val cx = drawLeft + s * 0.5f
         val cy = drawTop + s * 0.5f
 
-        // 1) Scrolling isometric steel rail track (measured unit vector: 0.9100, 0.4146)
+        // 1) Single fixed isometric steel rail track stage (opaque when cp == 1f)
         if (cp > 0.02f) {
             val trackBmp = decodeCachedBitmap(R.drawable.track_rail)
             if (trackBmp != null) {
-                val scrollSpan = s * 0.86f
                 val tileW = s * 1.02f
                 val tileH = tileW * (trackBmp.height.toFloat() / trackBmp.width.toFloat())
-                val baseP = (motionTimeSec * 0.52f) % 1f
-                for (slot in 0 until 2) {
-                    val p = (baseP + slot * 0.5f) % 1f
-                    val fade = edgeFade(p, 0.14f)
-                    // Move lower-right -> upper-left (-ux, -uy)
-                    val offset = (0.5f - p) * scrollSpan
-                    val tx = cx + offset * RAIL_UX
-                    val ty = cy + offset * RAIL_UY
-                    propPaint.alpha = (255f * fade * cp * (swapAlpha / 255f)).toInt().coerceIn(0, 255)
-                    propDestRect.set(tx - tileW * 0.5f, ty - tileH * 0.5f, tx + tileW * 0.5f, ty + tileH * 0.5f)
-                    canvas.drawBitmap(trackBmp, null, propDestRect, propPaint)
-                }
+                propPaint.alpha = (255f * cp * (swapAlpha / 255f)).toInt().coerceIn(0, 255)
+                propDestRect.set(cx - tileW * 0.5f, cy - tileH * 0.5f, cx + tileW * 0.5f, cy + tileH * 0.5f)
+                canvas.drawBitmap(trackBmp, null, propDestRect, propPaint)
             }
         }
 
-        // 2) KTX actor parked on lower platform track -> centered on scrolling track with 12Hz micro-vibration
+        // 2) KTX actor parked on lower platform track -> passing upper-left to lower-right (+RAIL_UX, +RAIL_UY)
         val parkedX = cx + lerp(motionFromOffX, motionToOffX, motionBlend) * s + currentShearPx * 0.45f
         val parkedY = cy + lerp(motionFromOffY, motionToOffY, motionBlend) * s
         val scanVib = if (bucket == 1) sin(motionTimeSec * 42f) * (0.8f * density) else 0f
         val cruiseVib = sin(motionTimeSec * (2.0 * PI * 12.0).toFloat()) * (0.8f * density)
 
-        val ax = lerp(parkedX + scanVib, cx, cp)
-        val ay = lerp(parkedY, cy + cruiseVib, cp)
+        val railP = (motionTimeSec * 0.36f) % 1f
+        val railFade = edgeFade(railP, 0.16f)
+        val railDist = (railP - 0.5f) * s * 0.90f
+        val cruiseX = cx + railDist * RAIL_UX
+        val cruiseY = cy + railDist * RAIL_UY + cruiseVib
+
+        val ax = lerp(parkedX + scanVib, cruiseX, cp)
+        val ay = lerp(parkedY, cruiseY, cp)
         val actorW = s * lerp(0.48f, 0.58f, cp) * (if (cp > 0.5f) swapScale else currentMeshScaleX)
         val actorH = actorW * (actor.height.toFloat() / actor.width.toFloat()) *
             (if (cp > 0.5f) 1f else (currentMeshScaleY / currentMeshScaleX.coerceAtLeast(0.5f)))
+        val passAlpha = lerp(1f, railFade, cp)
 
         val save = canvas.save()
         canvas.translate(ax, ay)
         actorDestRect.set(-actorW * 0.5f, -actorH * 0.5f, actorW * 0.5f, actorH * 0.5f)
-        actorPaint.alpha = swapAlpha
+        actorPaint.alpha = (swapAlpha * passAlpha).toInt().coerceIn(0, 255)
         canvas.drawBitmap(actor, null, actorDestRect, actorPaint)
         canvas.restoreToCount(save)
 
@@ -937,66 +934,62 @@ class DioramaWorldView @JvmOverloads constructor(
         val cx = drawLeft + s * 0.5f
         val cy = drawTop + s * 0.5f
 
-        // Z-Order [1]: Scrolling isometric road_bus.webp (measured unit vector: 0.8478, -0.5303)
+        // Z-Order [1]: Single fixed isometric road_bus stage (opaque when cp == 1f)
         if (cp > 0.02f) {
             val roadBmp = decodeCachedBitmap(R.drawable.road_bus)
             if (roadBmp != null) {
-                val scrollSpan = s * 0.88f
                 val tileW = s * 1.02f
                 val tileH = tileW * (roadBmp.height.toFloat() / roadBmp.width.toFloat())
-                val baseP = (motionTimeSec * 0.44f) % 1f
-                for (slot in 0 until 2) {
-                    val p = (baseP + slot * 0.5f) % 1f
-                    val fade = edgeFade(p, 0.14f)
-                    // Move lower-left -> upper-right (+ux, -uy -> here road unit is already (+0.8478, -0.5303))
-                    val offset = (p - 0.5f) * scrollSpan
-                    val rx = cx + offset * BUS_UX
-                    val ry = cy + offset * BUS_UY
-                    propPaint.alpha = (255f * fade * cp * (swapAlpha / 255f)).toInt().coerceIn(0, 255)
-                    propDestRect.set(rx - tileW * 0.5f, ry - tileH * 0.5f, rx + tileW * 0.5f, ry + tileH * 0.5f)
-                    canvas.drawBitmap(roadBmp, null, propDestRect, propPaint)
-                }
+                propPaint.alpha = (255f * cp * (swapAlpha / 255f)).toInt().coerceIn(0, 255)
+                propDestRect.set(cx - tileW * 0.5f, cy - tileH * 0.5f, cx + tileW * 0.5f, cy + tileH * 0.5f)
+                canvas.drawBitmap(roadBmp, null, propDestRect, propPaint)
             }
 
-            // Z-Order [2]: 3 building slots scrolling behind the sidewalk line (+ux, -uy), 22% smooth fade
+            // Z-Order [2]: Static background buildings (upper-left & upper-right behind road, subtle gyro parallax inherited from canvas)
             val bldgA = decodeCachedBitmap(R.drawable.prop_bus_building_a)
             val bldgB = decodeCachedBitmap(R.drawable.prop_bus_building_b)
-            if (bldgA != null && bldgB != null) {
-                val baseP = (motionTimeSec * 0.28f) % 1f
-                val span = s * 1.02f
-                for (slot in 0 until 3) {
-                    val p = (baseP + slot / 3f) % 1f
-                    val fade = edgeFade(p, 0.22f)
-                    val offset = (p - 0.5f) * span
-                    // Offset slightly behind (upper-left of) the road centerline onto the sidewalk edge
-                    val bx = cx - s * 0.08f + offset * BUS_UX
-                    val by = cy - s * 0.20f + offset * BUS_UY
-                    val bmp = if (slot % 2 == 0) bldgA else bldgB
-                    val bw = s * (if (slot % 2 == 0) 0.34f else 0.32f)
-                    val bh = bw * (bmp.height.toFloat() / bmp.width.toFloat())
-                    propPaint.alpha = (255f * fade * cp * (swapAlpha / 255f)).toInt().coerceIn(0, 255)
-                    propDestRect.set(bx - bw * 0.5f, by - bh * 0.5f, bx + bw * 0.5f, by + bh * 0.5f)
-                    canvas.drawBitmap(bmp, null, propDestRect, propPaint)
-                }
+            propPaint.alpha = (255f * cp * (swapAlpha / 255f)).toInt().coerceIn(0, 255)
+            if (bldgA != null) {
+                val bxA = cx - s * 0.24f
+                val byA = cy - s * 0.16f
+                val bwA = s * 0.34f
+                val bhA = bwA * (bldgA.height.toFloat() / bldgA.width.toFloat())
+                propDestRect.set(bxA - bwA * 0.5f, byA - bhA * 0.5f, bxA + bwA * 0.5f, byA + bhA * 0.5f)
+                canvas.drawBitmap(bldgA, null, propDestRect, propPaint)
+            }
+            if (bldgB != null) {
+                val bxB = cx + s * 0.14f
+                val byB = cy - s * 0.28f
+                val bwB = s * 0.32f
+                val bhB = bwB * (bldgB.height.toFloat() / bldgB.width.toFloat())
+                propDestRect.set(bxB - bwB * 0.5f, byB - bhB * 0.5f, bxB + bwB * 0.5f, byB + bhB * 0.5f)
+                canvas.drawBitmap(bldgB, null, propDestRect, propPaint)
             }
         }
 
-        // Parked pose -> centered cruising bus pose with 5Hz +/-1.8dp suspension bounce
+        // Parked pose -> passing bus pose upper-right to lower-left (-BUS_UX, -BUS_UY) = (-0.8478, +0.5303)
         val parkedX = cx + lerp(motionFromOffX, motionToOffX, motionBlend) * s + currentShearPx * 0.45f
         val parkedY = cy + lerp(motionFromOffY, motionToOffY, motionBlend) * s
         val idleVibPx = if (bucket == 1) sin(motionTimeSec * (2.0 * PI * 14.0).toFloat()) * (1.2f * density) else 0f
         val bouncePx = sin(motionTimeSec * (2.0 * PI * 5.0).toFloat()) * (1.8f * density)
         val pitchDeg = if (cp > 0.1f) sin(motionTimeSec * (2.0 * PI * 5.0).toFloat() + 0.5f) * 1.1f * cp else 0f
 
-        val ax = lerp(parkedX, cx, cp)
-        val ay = lerp(parkedY + idleVibPx, cy + s * 0.02f + bouncePx, cp)
+        val busP = (motionTimeSec * 0.34f) % 1f
+        val busFade = edgeFade(busP, 0.16f)
+        val busDist = (busP - 0.5f) * s * 0.90f
+        val cruiseX = cx - busDist * BUS_UX
+        val cruiseY = cy - busDist * BUS_UY - s * 0.01f + bouncePx
+
+        val ax = lerp(parkedX, cruiseX, cp)
+        val ay = lerp(parkedY + idleVibPx, cruiseY, cp)
         val actorW = s * lerp(0.37f, 0.48f, cp) * (if (cp > 0.5f) swapScale else currentMeshScaleX)
         val actorH = actorW * (actor.height.toFloat() / actor.width.toFloat()) *
             (if (cp > 0.5f) 1f else (currentMeshScaleY / currentMeshScaleX.coerceAtLeast(0.5f)))
+        val passAlpha = lerp(1f, busFade, cp)
 
         // Z-Order [3]: Grounded bus contact shadow (RadialGradient #75000000 -> #00000000)
         if (cp > 0.02f && busShadowPaint.shader != null) {
-            busShadowPaint.alpha = (255f * cp * (swapAlpha / 255f)).toInt().coerceIn(0, 255)
+            busShadowPaint.alpha = (255f * cp * passAlpha * (swapAlpha / 255f)).toInt().coerceIn(0, 255)
             val saveBS = canvas.save()
             canvas.translate(ax, ay + actorH * 0.25f)
             canvas.rotate(-32f)
@@ -1010,7 +1003,7 @@ class DioramaWorldView @JvmOverloads constructor(
         canvas.translate(ax, ay)
         canvas.rotate(pitchDeg)
         actorDestRect.set(-actorW * 0.5f, -actorH * 0.5f, actorW * 0.5f, actorH * 0.5f)
-        actorPaint.alpha = swapAlpha
+        actorPaint.alpha = (swapAlpha * passAlpha).toInt().coerceIn(0, 255)
         canvas.drawBitmap(actor, null, actorDestRect, actorPaint)
         canvas.restoreToCount(save)
     }
