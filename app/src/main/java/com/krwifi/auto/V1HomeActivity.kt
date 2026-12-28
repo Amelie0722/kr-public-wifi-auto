@@ -103,6 +103,15 @@ class V1HomeActivity : Activity() {
     private lateinit var filterRow: LinearLayout
     private lateinit var profileListContainer: LinearLayout
 
+    // Stage 1 UI/UX views (pure Android View/Canvas, zero AndroidX)
+    private lateinit var skylineView: SkylineBPlusView
+    private lateinit var dioramaView: DioramaWorldView
+    private lateinit var powerDialView: CeramicPowerDialView
+    private lateinit var glassSettingsSheet: GlassSettingsSheet
+    private val fontMedium: Typeface by lazy { resources.getFont(R.font.pretendard_medium) }
+    private val fontBold: Typeface by lazy { resources.getFont(R.font.pretendard_bold) }
+    private var isGlassSheetVisible: Boolean = false
+
     private var suppressSheetSwitchEvent = false
     private var insetsListenerInstalled = false
     private var initialHeroLeft = 0
@@ -151,6 +160,8 @@ class V1HomeActivity : Activity() {
     override fun onStart() {
         super.onStart()
         requestInsetsSync()
+        skylineView.refreshTimeState()
+        syncNightModeAppearance(skylineView.isNightMode)
         controller.startObserving { snapshot ->
             applyLiveSnapshot(snapshot)
         }
@@ -167,6 +178,7 @@ class V1HomeActivity : Activity() {
 
     override fun onStop() {
         debouncedAutoArmTask?.let { uiHandler.removeCallbacks(it) }
+        dioramaView.stopPhysicsLoop()
         controller.stopObserving()
         super.onStop()
     }
@@ -310,9 +322,18 @@ class V1HomeActivity : Activity() {
             setBackgroundColor(COLOR_BG_ROOT)
         }
 
+        skylineView = SkylineBPlusView(this)
+        rootContainer.addView(
+            skylineView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
         mainColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(COLOR_BG_ROOT)
+            setBackgroundColor(Color.TRANSPARENT)
         }
 
         // Upper single-column One UI Hero section (#000000)
@@ -392,7 +413,7 @@ class V1HomeActivity : Activity() {
             text = "공공 Wi-Fi 준비 중"
             textSize = 28f
             setTextColor(COLOR_TEXT_PRIMARY)
-            setTypeface(null, Typeface.BOLD)
+            typeface = fontBold
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -408,6 +429,7 @@ class V1HomeActivity : Activity() {
             text = "근처 공공 Wi-Fi에 자동으로 연결해요"
             textSize = 13f
             setTextColor(COLOR_TEXT_SECONDARY)
+            typeface = fontMedium
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -417,6 +439,30 @@ class V1HomeActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(6) }
+        )
+
+        dioramaView = DioramaWorldView(this)
+        heroSection.addView(
+            dioramaView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(188)
+            ).apply { topMargin = dp(8) }
+        )
+
+        powerDialView = CeramicPowerDialView(this).apply {
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                dioramaView.triggerImpulse(0.24f)
+                onPrimaryActionTapped()
+            }
+        }
+        heroSection.addView(
+            powerDialView,
+            LinearLayout.LayoutParams(dp(96), dp(96)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(6)
+            }
         )
 
         primaryActionBtn = TextView(this).apply {
@@ -734,10 +780,42 @@ class V1HomeActivity : Activity() {
             )
         )
 
+        glassSettingsSheet = GlassSettingsSheet(this) { homeSsids ->
+            val snap = lastSnapshot
+            if (snap != null) {
+                applyLiveSnapshot(snap)
+            } else {
+                dioramaView.setCategory(DioramaWorldView.resolveCategory(null, homeSsids))
+            }
+        }.apply {
+            visibility = View.GONE
+        }
+        rootContainer.addView(
+            glassSettingsSheet,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        )
+
+        syncNightModeAppearance(skylineView.isNightMode)
         applySheetCollapsedState()
         // Apply safe fallback immediately so frame 0 has 0px status bar overlap.
         applyResolvedInsets(resolveStatusBarHeightFallbackPx(), 0)
         renderDynamicFilterChips()
+    }
+
+    private fun syncNightModeAppearance(isNight: Boolean) {
+        if (::dioramaView.isInitialized) dioramaView.setNightMode(isNight)
+        if (::powerDialView.isInitialized) powerDialView.isNightMode = isNight
+        if (::glassSettingsSheet.isInitialized) glassSettingsSheet.setNightMode(isNight)
+        if (::heroTitleView.isInitialized) {
+            heroTitleView.setTextColor(if (isNight) Color.WHITE else Color.rgb(20, 28, 44))
+        }
+        if (::heroSubView.isInitialized) {
+            heroSubView.setTextColor(if (isNight) Color.argb(214, 214, 226, 246) else Color.rgb(72, 84, 104))
+        }
     }
 
     private fun applySheetCollapsedState() {
@@ -1149,6 +1227,30 @@ class V1HomeActivity : Activity() {
         val pausedVisual = !autoArmEnabled && !snap.isConnected
         val isPortal = snap.isConnected && snap.isCaptivePortal
         val buckets = computeProfileBuckets()
+
+        if (::glassSettingsSheet.isInitialized) {
+            glassSettingsSheet.setCurrentSsid(snap.displaySsid)
+        }
+        if (::dioramaView.isInitialized) {
+            val homeSsids = if (::glassSettingsSheet.isInitialized) glassSettingsSheet.getHomeSsids() else emptySet()
+            dioramaView.setCategory(DioramaWorldView.resolveCategory(snap.displaySsid, homeSsids))
+            val dState = when {
+                snap.isConnected -> DioramaWorldView.ConnectionState.ON
+                isPortal || snap.visualState == ConnectionVisualState.CONNECTING -> DioramaWorldView.ConnectionState.CONNECTING
+                else -> DioramaWorldView.ConnectionState.OFF
+            }
+            dioramaView.setConnectionState(dState)
+        }
+        if (::powerDialView.isInitialized) {
+            powerDialView.state = when {
+                snap.isConnected -> CeramicPowerDialView.DialState.ON
+                isPortal || snap.visualState == ConnectionVisualState.CONNECTING -> CeramicPowerDialView.DialState.CONNECTING
+                else -> CeramicPowerDialView.DialState.OFF
+            }
+        }
+        if (::skylineView.isInitialized) {
+            syncNightModeAppearance(skylineView.isNightMode)
+        }
 
         val badgeAccent = when {
             isPortal -> COLOR_WARN_AMBER
