@@ -8,20 +8,22 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Shader
 import android.util.AttributeSet
+import android.view.Choreographer
 import android.view.View
 import java.util.Calendar
 
 /**
  * Fullscreen background layer rendering 4 seasons x 4 time-of-day sky gradients,
  * 14 night stars (20:00~05:00), and a distant Seoul skyline silhouette with
- * Namsan Tower positioned at the right golden ratio (width * 0.78f).
+ * Namsan Tower positioned at width * 0.78f.
+ * Supports live preview overrides and 420ms smooth color crossfade.
  * Zero object allocations inside onDraw().
  */
 class SkylineBPlusView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
     defStyleAttr: Int = 0
-) : View(context, attrs, defStyleAttr) {
+) : View(context, attrs, defStyleAttr), Choreographer.FrameCallback {
 
     enum class Season { SPRING, SUMMER, AUTUMN, WINTER }
     enum class TimeBand { MORNING, DAY, EVENING, NIGHT }
@@ -51,35 +53,173 @@ class SkylineBPlusView @JvmOverloads constructor(
 
     private var currentSeason: Season = Season.SPRING
     private var currentTimeBand: TimeBand = TimeBand.DAY
-    private var skyShader: LinearGradient? = null
+    private var previewSeasonIndex: Int? = null
+    private var previewTimeSlotIndex: Int? = null
+
     private var lastW = 0
     private var lastH = 0
+
+    // 420ms smooth color interpolation state
+    private var fadeRunning = false
+    private var fadeElapsedMs = 0f
+    private var lastFrameNanos = 0L
+
+    private var curTop = Color.rgb(11, 18, 38)
+    private var curMid = Color.rgb(22, 36, 68)
+    private var curBot = Color.rgb(34, 52, 86)
+    private var fromTop = curTop
+    private var fromMid = curMid
+    private var fromBot = curBot
+    private var targetTop = curTop
+    private var targetMid = curMid
+    private var targetBot = curBot
+
+    private var curNightFactor = 0f
+    private var fromNightFactor = 0f
+    private var targetNightFactor = 0f
+    private var hasInitialPalette = false
+
+    private val gradientStops = floatArrayOf(0f, 0.56f, 1f)
+    private val gradientColors = IntArray(3)
 
     init {
         refreshTimeState(Calendar.getInstance())
     }
 
-    fun refreshTimeState(calendar: Calendar = Calendar.getInstance()) {
+    /**
+     * Override season/time for live preview. Pass null to restore real device clock.
+     * seasonIndex: 0=SPRING, 1=SUMMER, 2=AUTUMN, 3=WINTER
+     * timeSlotIndex: 0=MORNING, 1=DAY, 2=EVENING, 3=NIGHT
+     */
+    fun setPreviewOverride(seasonIndex: Int?, timeSlotIndex: Int?) {
+        previewSeasonIndex = seasonIndex?.coerceIn(0, 3)
+        previewTimeSlotIndex = timeSlotIndex?.coerceIn(0, 3)
+        refreshTimeState(Calendar.getInstance(), animate = true)
+    }
+
+    fun refreshTimeState(calendar: Calendar = Calendar.getInstance(), animate: Boolean = false) {
         val month = calendar.get(Calendar.MONTH) + 1 // 1..12
         val hour = calendar.get(Calendar.HOUR_OF_DAY) // 0..23
 
-        currentSeason = when (month) {
+        val realSeason = when (month) {
             in 3..5 -> Season.SPRING
             in 6..8 -> Season.SUMMER
             in 9..11 -> Season.AUTUMN
             else -> Season.WINTER
         }
-        currentTimeBand = when (hour) {
+        val realBand = when (hour) {
             in 5..9 -> TimeBand.MORNING
             in 10..16 -> TimeBand.DAY
             in 17..19 -> TimeBand.EVENING
             else -> TimeBand.NIGHT
         }
-        isNightMode = isNightHour(hour)
-        if (lastW > 0 && lastH > 0) {
-            rebuildShadersAndPaths(lastW, lastH)
+
+        currentSeason = previewSeasonIndex?.let { Season.values()[it] } ?: realSeason
+        currentTimeBand = previewTimeSlotIndex?.let { TimeBand.values()[it] } ?: realBand
+        isNightMode = if (previewTimeSlotIndex != null) {
+            currentTimeBand == TimeBand.NIGHT
+        } else {
+            isNightHour(hour)
         }
+
+        val (tTop, tMid, tBot) = skyPalette(currentSeason, currentTimeBand)
+        val tNight = if (isNightMode) 1f else 0f
+
+        if (!hasInitialPalette || !animate || !isAttachedToWindow) {
+            hasInitialPalette = true
+            stopFade()
+            curTop = tTop; curMid = tMid; curBot = tBot
+            targetTop = tTop; targetMid = tMid; targetBot = tBot
+            curNightFactor = tNight; targetNightFactor = tNight
+            applyInterpolatedColors()
+            invalidate()
+        } else {
+            fromTop = curTop; fromMid = curMid; fromBot = curBot
+            targetTop = tTop; targetMid = tMid; targetBot = tBot
+            fromNightFactor = curNightFactor; targetNightFactor = tNight
+            fadeElapsedMs = 0f
+            startFade()
+        }
+    }
+
+    private fun startFade() {
+        if (!fadeRunning && isAttachedToWindow) {
+            fadeRunning = true
+            lastFrameNanos = 0L
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    fun stopFade() {
+        if (fadeRunning) {
+            fadeRunning = false
+            Choreographer.getInstance().removeFrameCallback(this)
+        }
+    }
+
+    override fun doFrame(frameTimeNanos: Long) {
+        if (!fadeRunning) return
+        val dtMs = if (lastFrameNanos == 0L) 16f
+        else ((frameTimeNanos - lastFrameNanos) / 1_000_000f).coerceIn(1f, 48f)
+        lastFrameNanos = frameTimeNanos
+
+        fadeElapsedMs += dtMs
+        val t = (fadeElapsedMs / FADE_DURATION_MS).coerceIn(0f, 1f)
+        val eased = t * t * (3f - 2f * t) // smoothstep
+
+        curTop = lerpColor(fromTop, targetTop, eased)
+        curMid = lerpColor(fromMid, targetMid, eased)
+        curBot = lerpColor(fromBot, targetBot, eased)
+        curNightFactor = fromNightFactor + (targetNightFactor - fromNightFactor) * eased
+
+        applyInterpolatedColors()
         invalidate()
+
+        if (t >= 1f) {
+            stopFade()
+        } else {
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    private fun lerpColor(a: Int, b: Int, t: Float): Int {
+        val r = (Color.red(a) + (Color.red(b) - Color.red(a)) * t).toInt().coerceIn(0, 255)
+        val g = (Color.green(a) + (Color.green(b) - Color.green(a)) * t).toInt().coerceIn(0, 255)
+        val bl = (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t).toInt().coerceIn(0, 255)
+        return Color.rgb(r, g, bl)
+    }
+
+    private fun lerpArgb(a: Int, b: Int, t: Float): Int {
+        val alpha = (Color.alpha(a) + (Color.alpha(b) - Color.alpha(a)) * t).toInt().coerceIn(0, 255)
+        val r = (Color.red(a) + (Color.red(b) - Color.red(a)) * t).toInt().coerceIn(0, 255)
+        val g = (Color.green(a) + (Color.green(b) - Color.green(a)) * t).toInt().coerceIn(0, 255)
+        val bl = (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t).toInt().coerceIn(0, 255)
+        return Color.argb(alpha, r, g, bl)
+    }
+
+    private fun applyInterpolatedColors() {
+        val nf = curNightFactor.coerceIn(0f, 1f)
+        if (lastH > 0) {
+            gradientColors[0] = curTop
+            gradientColors[1] = curMid
+            gradientColors[2] = curBot
+            skyPaint.shader = LinearGradient(
+                0f, 0f, 0f, lastH.toFloat(),
+                gradientColors,
+                gradientStops,
+                Shader.TileMode.CLAMP
+            )
+        }
+        mountainPaint.color = lerpArgb(Color.argb(56, 66, 86, 118), Color.argb(120, 18, 28, 52), nf)
+        skylinePaint.color = lerpArgb(Color.argb(82, 48, 64, 92), Color.argb(190, 11, 18, 36), nf)
+        beaconPaint.color = lerpArgb(Color.argb(155, 232, 92, 92), Color.argb(235, 255, 102, 102), nf)
+        beaconGlowPaint.color = lerpArgb(Color.argb(48, 232, 92, 92), Color.argb(85, 255, 88, 88), nf)
+        starPaint.color = Color.argb((165f * nf).toInt().coerceIn(0, 165), 224, 236, 255)
+    }
+
+    override fun onDetachedFromWindow() {
+        stopFade()
+        super.onDetachedFromWindow()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -87,26 +227,12 @@ class SkylineBPlusView @JvmOverloads constructor(
         lastW = w
         lastH = h
         if (w > 0 && h > 0) {
-            rebuildShadersAndPaths(w, h)
+            applyInterpolatedColors()
+            rebuildPaths(w, h)
         }
     }
 
-    private fun rebuildShadersAndPaths(w: Int, h: Int) {
-        val (topColor, midColor, bottomColor) = skyPalette(currentSeason, currentTimeBand)
-        skyShader = LinearGradient(
-            0f, 0f, 0f, h.toFloat(),
-            intArrayOf(topColor, midColor, bottomColor),
-            floatArrayOf(0f, 0.56f, 1f),
-            Shader.TileMode.CLAMP
-        )
-        skyPaint.shader = skyShader
-
-        mountainPaint.color = if (isNightMode) Color.argb(120, 18, 28, 52) else Color.argb(56, 66, 86, 118)
-        skylinePaint.color = if (isNightMode) Color.argb(190, 11, 18, 36) else Color.argb(82, 48, 64, 92)
-        beaconPaint.color = if (isNightMode) Color.argb(235, 255, 102, 102) else Color.argb(155, 232, 92, 92)
-        beaconGlowPaint.color = if (isNightMode) Color.argb(85, 255, 88, 88) else Color.argb(48, 232, 92, 92)
-        starPaint.color = Color.argb(165, 224, 236, 255)
-
+    private fun rebuildPaths(w: Int, h: Int) {
         val wf = w.toFloat()
         val hf = h.toFloat()
         val horizonY = hf * 0.56f
@@ -141,7 +267,6 @@ class SkylineBPlusView @JvmOverloads constructor(
         skylinePath.lineTo(wf * 0.63f, horizonY - hf * 0.01f)
         skylinePath.lineTo(wf * 0.63f, horizonY + hf * 0.03f)
 
-        // Namsan ridge + N Seoul Tower at width * 0.78f
         val tx = wf * TOWER_CENTER_X_RATIO
         val towerBaseY = horizonY - hf * 0.04f
         skylinePath.lineTo(wf * 0.68f, horizonY + hf * 0.02f)
@@ -159,7 +284,6 @@ class SkylineBPlusView @JvmOverloads constructor(
         skylinePath.lineTo(tx + wf * 0.014f, towerBaseY)
         skylinePath.lineTo(wf * 0.87f, horizonY + hf * 0.03f)
 
-        // Far east Seoul blocks
         skylinePath.lineTo(wf * 0.90f, horizonY + hf * 0.03f)
         skylinePath.lineTo(wf * 0.90f, horizonY - hf * 0.025f)
         skylinePath.lineTo(wf * 0.95f, horizonY - hf * 0.025f)
@@ -176,7 +300,7 @@ class SkylineBPlusView @JvmOverloads constructor(
 
         canvas.drawRect(0f, 0f, w, h, skyPaint)
 
-        if (isNightMode) {
+        if (curNightFactor > 0.02f) {
             for (i in starXs.indices) {
                 canvas.drawCircle(w * starXs[i], h * starYs[i], if (i % 3 == 0) 2.2f else 1.4f, starPaint)
             }
@@ -225,6 +349,7 @@ class SkylineBPlusView @JvmOverloads constructor(
 
     companion object {
         private const val TOWER_CENTER_X_RATIO = 0.78f
+        private const val FADE_DURATION_MS = 420f
         fun isNightHour(hour: Int): Boolean = hour >= 20 || hour < 5
     }
 }

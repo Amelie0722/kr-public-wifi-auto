@@ -104,6 +104,7 @@ class V1HomeActivity : Activity() {
     private lateinit var secondaryRightBtn: TextView
 
     private lateinit var sheetSpacer: View
+    private lateinit var wifiSheetScrim: View
     private lateinit var sheetContainer: LinearLayout
     private lateinit var sheetTitleView: TextView
     private lateinit var sheetMetaView: TextView
@@ -120,9 +121,18 @@ class V1HomeActivity : Activity() {
     private lateinit var powerDialView: CeramicPowerDialView
     private lateinit var glassSheetScrim: View
     private lateinit var glassSettingsSheet: GlassSettingsSheet
+    private lateinit var previewBarContainer: LinearLayout
+    private lateinit var previewTabRow: LinearLayout
+    private lateinit var previewChipRow: LinearLayout
     private val fontMedium: Typeface by lazy { resources.getFont(R.font.pretendard_medium) }
     private val fontBold: Typeface by lazy { resources.getFont(R.font.pretendard_bold) }
     private var isGlassSheetVisible: Boolean = false
+    private var isPreviewBarVisible: Boolean = false
+    private var activePreviewTab: Int = 0
+    private var previewCategory: DioramaWorldView.Category? = null
+    private var previewSeasonIdx: Int? = null
+    private var previewTimeIdx: Int? = null
+    private var previewStateMode: Int? = null // null=real, 0=OFF, 1=SCANNING, 2=ON
 
     private var suppressSheetSwitchEvent = false
     private var insetsListenerInstalled = false
@@ -200,12 +210,17 @@ class V1HomeActivity : Activity() {
         debouncedAutoArmTask?.let { uiHandler.removeCallbacks(it) }
         if (::dioramaView.isInitialized) dioramaView.stopPhysicsLoop()
         if (::powerDialView.isInitialized) powerDialView.stopScanAnimation()
+        if (::skylineView.isInitialized) skylineView.stopFade()
         controller.stopObserving()
         super.onStop()
     }
 
     override fun onDestroy() {
         debouncedAutoArmTask?.let { uiHandler.removeCallbacks(it) }
+        previewCategory = null
+        previewSeasonIdx = null
+        previewTimeIdx = null
+        previewStateMode = null
         controller.shutdown()
         super.onDestroy()
     }
@@ -291,6 +306,14 @@ class V1HomeActivity : Activity() {
                 initialSheetRight,
                 targetSheetBottom
             )
+        }
+        if (sheetCollapsed && sheetContainer.layoutParams is FrameLayout.LayoutParams) {
+            val desiredH = dp(64) + safeBottom
+            val lp = sheetContainer.layoutParams as FrameLayout.LayoutParams
+            if (lp.height != desiredH) {
+                lp.height = desiredH
+                sheetContainer.layoutParams = lp
+            }
         }
     }
 
@@ -595,19 +618,17 @@ class V1HomeActivity : Activity() {
         initialSheetRight = sheetContainer.paddingRight
         initialSheetBottom = sheetContainer.paddingBottom
 
-        // Tap-to-toggle 1-line summary header (replaces non-draggable fake handle bar)
+        // Tap-to-toggle 64dp glass handle bar
         val sheetHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(56)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            minimumHeight = dp(64)
+            setPadding(dp(18), dp(12), dp(16), dp(12))
             isClickable = true
             isFocusable = true
             setOnClickListener {
                 it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                sheetCollapsed = !sheetCollapsed
-                applySheetCollapsedState()
-                updateSummaries()
+                toggleWifiSheet()
             }
         }
         val sheetHeaderTextCol = LinearLayout(this).apply {
@@ -791,14 +812,6 @@ class V1HomeActivity : Activity() {
             )
         )
 
-        mainColumn.addView(
-            sheetContainer,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
-
         rootContainer.addView(
             mainColumn,
             FrameLayout.LayoutParams(
@@ -807,8 +820,46 @@ class V1HomeActivity : Activity() {
             )
         )
 
+        // Overlay scrim for 72% public Wi-Fi list bottom sheet
+        wifiSheetScrim = View(this).apply {
+            setBackgroundColor(0x99050912.toInt())
+            visibility = View.GONE
+            alpha = 0f
+            isClickable = true
+            setOnClickListener { collapseWifiSheet(animated = true) }
+        }
+        rootContainer.addView(
+            wifiSheetScrim,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        // Public Wi-Fi list sheet separated as bottom overlay (64dp collapsed / 72% expanded)
+        rootContainer.addView(
+            sheetContainer,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        )
+
+        // Compact 136dp live preview control bar (bottom overlay, hidden by default)
+        previewBarContainer = buildPreviewBar(density)
+        rootContainer.addView(
+            previewBarContainer,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        )
+
+        // Deep scrim (#C8050912) for unified S2 GlassSettingsSheet to completely block bleed-through
         glassSheetScrim = View(this).apply {
-            setBackgroundColor(0x66000000)
+            setBackgroundColor(0xC8050912.toInt())
             visibility = View.GONE
             alpha = 0f
             isClickable = true
@@ -826,16 +877,54 @@ class V1HomeActivity : Activity() {
             context = this,
             onThemeChanged = { homeSsids ->
                 val snap = lastSnapshot
-                val category = DioramaWorldView.resolveCategory(snap?.displaySsid, homeSsids)
-                dioramaView.setCategory(category)
-                dioramaView.triggerBounce(1.25f)
+                if (previewCategory == null) {
+                    val category = DioramaWorldView.resolveCategory(snap?.displaySsid, homeSsids)
+                    dioramaView.setCategory(category)
+                    dioramaView.triggerBounce(1.25f)
+                }
                 if (snap != null) {
                     applyLiveSnapshot(snap)
                 }
             },
-            onOpenDetails = {
+            onOpenPreview = {
                 hideGlassSettingsSheet()
-                openSettingsSheet()
+                showPreviewBar()
+            },
+            onIncludeOpenChanged = { includeOpen ->
+                excludeOpenWifi = !includeOpen
+                syncSheetSwitchState()
+                persistOptOutState()
+                updateSummaries()
+                renderProfileCards()
+                runBackgroundAutoArm(showToast = true, requestPermissionIfMissing = includeOpen)
+            },
+            onResetExclusions = {
+                resetAllExclusions()
+                hideGlassSettingsSheet()
+            },
+            onRefreshProfiles = {
+                loadProfiles(forceRemote = true)
+                toast("최신 Wi-Fi 목록을 확인하고 있어요.")
+                hideGlassSettingsSheet()
+            },
+            onCheckPermissions = {
+                hideGlassSettingsSheet()
+                val needed = mutableListOf<String>()
+                if (Build.VERSION.SDK_INT >= 33 && !controller.hasNearbyPermission()) {
+                    needed.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+                }
+                if (!controller.hasLocationPermission()) {
+                    needed.add(Manifest.permission.ACCESS_FINE_LOCATION)
+                }
+                if (needed.isEmpty()) {
+                    toast("필요한 권한이 모두 허용되어 있어요.")
+                } else {
+                    requestPermissions(needed.toTypedArray(), REQ_LOCATION)
+                }
+            },
+            onOpenWifiList = {
+                hideGlassSettingsSheet()
+                expandWifiSheet(animated = true)
             },
             onCopyDiagnostics = {
                 hideGlassSettingsSheet()
@@ -864,6 +953,354 @@ class V1HomeActivity : Activity() {
         renderDynamicFilterChips()
     }
 
+    private fun buildPreviewBar(density: Float): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            alpha = 0f
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(14), dp(10), dp(14), dp(12))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                val r = 24f * density
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                setColor(0xE0121A2A.toInt())
+                setStroke(dp(1).coerceAtLeast(1), 0x38FFFFFF)
+            }
+        }
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(32)
+        }
+        val title = TextView(this).apply {
+            text = "실시간 미리보기"
+            textSize = 13.5f
+            typeface = fontBold
+            setTextColor(Color.WHITE)
+        }
+        val resetBtn = TextView(this).apply {
+            text = "자동 복귀"
+            textSize = 12f
+            typeface = fontBold
+            setTextColor(0xFF7EC8FF.toInt())
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = pillDrawable(density, 0x263E91FF, 0x553E91FF)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                hidePreviewBarAndRestore()
+            }
+        }
+        topRow.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        topRow.addView(resetBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        bar.addView(topRow)
+
+        val tabScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        previewTabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        tabScroll.addView(previewTabRow)
+        bar.addView(tabScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(6) })
+
+        val chipScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        previewChipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        chipScroll.addView(previewChipRow)
+        bar.addView(chipScroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(8) })
+
+        renderPreviewBarControls()
+        return bar
+    }
+
+    private fun renderPreviewBarControls() {
+        if (!::previewTabRow.isInitialized || !::previewChipRow.isInitialized) return
+        val density = resources.displayMetrics.density
+
+        previewTabRow.removeAllViews()
+        val tabs = listOf("디오라마", "시간대", "계절", "상태")
+        tabs.forEachIndexed { idx, label ->
+            val selected = idx == activePreviewTab
+            val tabView = TextView(this).apply {
+                text = label
+                textSize = 12f
+                typeface = if (selected) fontBold else fontMedium
+                setTextColor(if (selected) Color.WHITE else 0xFF9FB0C8.toInt())
+                setPadding(dp(12), dp(5), dp(12), dp(5))
+                background = pillDrawable(density, if (selected) 0x33FFFFFF else 0x10FFFFFF)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    activePreviewTab = idx
+                    renderPreviewBarControls()
+                }
+            }
+            previewTabRow.addView(tabView, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(6) })
+        }
+
+        previewChipRow.removeAllViews()
+        when (activePreviewTab) {
+            0 -> { // 디오라마
+                val items = listOf<Pair<String, DioramaWorldView.Category?>>(
+                    "자동" to null,
+                    "도심" to DioramaWorldView.Category.CITY,
+                    "버스" to DioramaWorldView.Category.BUS,
+                    "카페" to DioramaWorldView.Category.CAFE,
+                    "철도" to DioramaWorldView.Category.RAIL,
+                    "공항" to DioramaWorldView.Category.AIRPORT,
+                    "집" to DioramaWorldView.Category.HOME
+                )
+                for ((label, cat) in items) {
+                    addPreviewChip(density, label, previewCategory == cat) {
+                        previewCategory = cat
+                        applyPreviewOverrides()
+                        renderPreviewBarControls()
+                    }
+                }
+            }
+            1 -> { // 시간대
+                val items = listOf<Pair<String, Int?>>(
+                    "자동" to null, "아침" to 0, "낮" to 1, "저녁" to 2, "밤" to 3
+                )
+                for ((label, idx) in items) {
+                    addPreviewChip(density, label, previewTimeIdx == idx) {
+                        previewTimeIdx = idx
+                        applyPreviewOverrides()
+                        renderPreviewBarControls()
+                    }
+                }
+            }
+            2 -> { // 계절
+                val items = listOf<Pair<String, Int?>>(
+                    "자동" to null, "봄" to 0, "여름" to 1, "가을" to 2, "겨울" to 3
+                )
+                for ((label, idx) in items) {
+                    addPreviewChip(density, label, previewSeasonIdx == idx) {
+                        previewSeasonIdx = idx
+                        applyPreviewOverrides()
+                        renderPreviewBarControls()
+                    }
+                }
+            }
+            else -> { // 상태
+                val items = listOf<Pair<String, Int?>>(
+                    "실제" to null, "OFF" to 0, "스캔 중" to 1, "ON" to 2
+                )
+                for ((label, mode) in items) {
+                    addPreviewChip(density, label, previewStateMode == mode) {
+                        previewStateMode = mode
+                        applyPreviewOverrides()
+                        renderPreviewBarControls()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun addPreviewChip(density: Float, label: String, selected: Boolean, onClick: () -> Unit) {
+        val chip = TextView(this).apply {
+            text = label
+            textSize = 12.5f
+            typeface = fontBold
+            setTextColor(if (selected) Color.WHITE else 0xFFC8D5E8.toInt())
+            gravity = Gravity.CENTER
+            minimumHeight = dp(34)
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            background = pillDrawable(
+                density,
+                if (selected) 0xFF3E91FF.toInt() else 0x22FFFFFF,
+                if (selected) 0x80FFFFFF.toInt() else 0x26FFFFFF
+            )
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                onClick()
+            }
+        }
+        previewChipRow.addView(chip, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = dp(8) })
+    }
+
+    private fun showPreviewBar() {
+        if (isPreviewBarVisible) return
+        collapseWifiSheet(animated = false)
+        isPreviewBarVisible = true
+        sheetContainer.visibility = View.GONE
+        previewBarContainer.setPadding(dp(14), dp(10), dp(14), dp(12) + bottomInsetPx)
+        previewBarContainer.layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(136) + bottomInsetPx,
+            Gravity.BOTTOM
+        )
+        previewBarContainer.animate().cancel()
+        previewBarContainer.visibility = View.VISIBLE
+        previewBarContainer.alpha = 0f
+        previewBarContainer.translationY = dp(48).toFloat()
+        previewBarContainer.animate()
+            .translationY(0f)
+            .alpha(1f)
+            .setDuration(220L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+        renderPreviewBarControls()
+    }
+
+    private fun hidePreviewBarAndRestore() {
+        previewCategory = null
+        previewSeasonIdx = null
+        previewTimeIdx = null
+        previewStateMode = null
+
+        skylineView.setPreviewOverride(null, null)
+        syncNightModeAppearance(skylineView.isNightMode)
+        lastSnapshot?.let { applyLiveSnapshot(it) }
+
+        if (!isPreviewBarVisible) return
+        isPreviewBarVisible = false
+        previewBarContainer.animate().cancel()
+        previewBarContainer.animate()
+            .translationY(dp(48).toFloat())
+            .alpha(0f)
+            .setDuration(180L)
+            .withEndAction {
+                previewBarContainer.visibility = View.GONE
+                previewBarContainer.translationY = 0f
+                sheetContainer.visibility = View.VISIBLE
+            }
+            .start()
+    }
+
+    private fun applyPreviewOverrides() {
+        skylineView.setPreviewOverride(previewSeasonIdx, previewTimeIdx)
+        syncNightModeAppearance(skylineView.isNightMode)
+
+        val snap = lastSnapshot
+        val homeSsids = if (::glassSettingsSheet.isInitialized) glassSettingsSheet.getHomeSsids() else emptySet()
+        val effectiveCat = previewCategory ?: DioramaWorldView.resolveCategory(snap?.displaySsid, homeSsids)
+        dioramaView.setCategory(effectiveCat)
+
+        val dState = when (previewStateMode) {
+            0 -> DioramaWorldView.ConnectionState.OFF
+            1 -> DioramaWorldView.ConnectionState.CONNECTING
+            2 -> DioramaWorldView.ConnectionState.ON
+            else -> when {
+                snap?.isConnected == true -> DioramaWorldView.ConnectionState.ON
+                (snap?.isConnected == true && snap.isCaptivePortal) ||
+                    snap?.visualState == ConnectionVisualState.SCANNING -> DioramaWorldView.ConnectionState.CONNECTING
+                else -> DioramaWorldView.ConnectionState.OFF
+            }
+        }
+        dioramaView.setConnectionState(dState)
+
+        powerDialView.state = when (previewStateMode) {
+            0 -> CeramicPowerDialView.DialState.OFF
+            1 -> CeramicPowerDialView.DialState.CONNECTING
+            2 -> CeramicPowerDialView.DialState.ON
+            else -> when {
+                snap?.isConnected == true -> CeramicPowerDialView.DialState.ON
+                (snap?.isConnected == true && snap.isCaptivePortal) ||
+                    snap?.visualState == ConnectionVisualState.SCANNING -> CeramicPowerDialView.DialState.CONNECTING
+                else -> CeramicPowerDialView.DialState.OFF
+            }
+        }
+    }
+
+    private fun toggleWifiSheet() {
+        if (sheetCollapsed) expandWifiSheet(animated = true) else collapseWifiSheet(animated = true)
+    }
+
+    private fun expandWifiSheet(animated: Boolean) {
+        if (!sheetCollapsed && wifiSheetScrim.visibility == View.VISIBLE) return
+        if (isPreviewBarVisible) hidePreviewBarAndRestore()
+        sheetCollapsed = false
+        sheetContainer.visibility = View.VISIBLE
+        applySheetCollapsedState()
+        updateSummaries()
+
+        val targetH = (resources.displayMetrics.heightPixels * 0.72f).toInt().coerceAtLeast(dp(360))
+        sheetContainer.layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            targetH,
+            Gravity.BOTTOM
+        )
+
+        if (animated) {
+            wifiSheetScrim.animate().cancel()
+            wifiSheetScrim.visibility = View.VISIBLE
+            wifiSheetScrim.alpha = 0f
+            wifiSheetScrim.animate().alpha(1f).setDuration(240L).start()
+
+            sheetContainer.animate().cancel()
+            sheetContainer.translationY = targetH * 0.35f
+            sheetContainer.animate()
+                .translationY(0f)
+                .setDuration(240L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        } else {
+            wifiSheetScrim.visibility = View.VISIBLE
+            wifiSheetScrim.alpha = 1f
+            sheetContainer.translationY = 0f
+        }
+    }
+
+    private fun collapseWifiSheet(animated: Boolean) {
+        if (sheetCollapsed && wifiSheetScrim.visibility == View.GONE) return
+        sheetCollapsed = true
+        updateSummaries()
+
+        if (animated) {
+            val slideDist = dp(180).toFloat()
+            wifiSheetScrim.animate().cancel()
+            wifiSheetScrim.animate()
+                .alpha(0f)
+                .setDuration(220L)
+                .withEndAction { wifiSheetScrim.visibility = View.GONE }
+                .start()
+
+            sheetContainer.animate().cancel()
+            sheetContainer.animate()
+                .translationY(slideDist)
+                .setDuration(220L)
+                .withEndAction {
+                    sheetContainer.translationY = 0f
+                    applySheetCollapsedState()
+                }
+                .start()
+        } else {
+            wifiSheetScrim.animate().cancel()
+            wifiSheetScrim.visibility = View.GONE
+            wifiSheetScrim.alpha = 0f
+            sheetContainer.animate().cancel()
+            sheetContainer.translationY = 0f
+            applySheetCollapsedState()
+        }
+    }
+
     private fun toggleGlassSettingsSheet() {
         if (isGlassSheetVisible) {
             hideGlassSettingsSheet()
@@ -874,10 +1311,16 @@ class V1HomeActivity : Activity() {
 
     private fun showGlassSettingsSheet() {
         if (!::glassSettingsSheet.isInitialized || isGlassSheetVisible) return
+        // Auto-collapse public Wi-Fi list sheet before opening unified settings
+        if (!sheetCollapsed) {
+            collapseWifiSheet(animated = false)
+        }
         isGlassSheetVisible = true
         glassSettingsSheet.setCurrentSsid(lastSnapshot?.displaySsid)
+        glassSettingsSheet.setIncludeOpenWifi(!excludeOpenWifi)
         val managedCount = computeProfileBuckets().mainProfiles.size
-        if (managedCount > 0) glassSettingsSheet.setManagedCount(managedCount)
+        val versionInfo = if (dbVersion.isNotBlank()) "버전 $dbVersion ($dbSource) · 총 ${profiles.size}곳" else null
+        glassSettingsSheet.setManagedCount(managedCount, versionInfo)
         glassSettingsSheet.setPadding(
             glassSettingsSheet.paddingLeft,
             glassSettingsSheet.paddingTop,
@@ -945,22 +1388,24 @@ class V1HomeActivity : Activity() {
         sheetScroll.visibility = if (sheetCollapsed) View.GONE else View.VISIBLE
         sheetMetaView.visibility = if (sheetCollapsed) View.GONE else View.VISIBLE
         sheetChevronView.text = if (sheetCollapsed) "▾" else "▴"
-        sheetSpacer.visibility = if (sheetCollapsed) View.VISIBLE else View.GONE
+        sheetSpacer.visibility = View.VISIBLE
         sheetContainer.background = if (sheetCollapsed) {
             collapsedGlassSheetDrawable(density)
         } else {
-            topRoundedDrawable(density, COLOR_BG_SHEET, topRadiusDp = 24f)
+            topRoundedDrawable(density, 0xF0101622.toInt(), topRadiusDp = 24f)
         }
         sheetContainer.layoutParams = if (sheetCollapsed) {
-            LinearLayout.LayoutParams(
+            FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                dp(64) + bottomInsetPx,
+                Gravity.BOTTOM
             )
         } else {
-            LinearLayout.LayoutParams(
+            val targetH = (resources.displayMetrics.heightPixels * 0.72f).toInt().coerceAtLeast(dp(360))
+            FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
+                targetH,
+                Gravity.BOTTOM
             )
         }
     }
@@ -1080,6 +1525,9 @@ class V1HomeActivity : Activity() {
         suppressSheetSwitchEvent = true
         sheetOpenSwitch.isChecked = !excludeOpenWifi
         suppressSheetSwitchEvent = false
+        if (::glassSettingsSheet.isInitialized) {
+            glassSettingsSheet.setIncludeOpenWifi(!excludeOpenWifi)
+        }
     }
 
     private fun needsDomainInput(p: Profile, domains: Map<String, String>): Boolean {

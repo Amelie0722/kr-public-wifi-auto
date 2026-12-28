@@ -2,7 +2,6 @@ package com.krwifi.auto
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RadialGradient
@@ -15,15 +14,15 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.OvershootInterpolator
+import kotlin.math.abs
 
 /**
- * 5-layer 3D ceramic-textured circular power dial.
- * - Layer 1: Outer glow (ON: #553E91FF) / rotating 120-degree radar sweep (CONNECTING: 180 deg/s) / subtle dark rim (OFF)
- * - Layer 2: Recessed ceramic bezel ring (LinearGradient #40FFFFFF -> #66000000)
- * - Layer 3: 3D ceramic dome (top-left RadialGradient light or dark ceramic)
- * - Layer 4: Upper specular highlight crescent arc (110 degrees, #B3FFFFFF, 2dp)
- * - Layer 5: Centered crisp power symbol (ON: #1E7BFF, CONNECTING: #38BDF8, OFF: #7B8BA3)
- * Zero object allocations inside onDraw().
+ * 5-layer 3D ceramic-textured circular power dial with:
+ * - 280ms crossfade between dark OFF dome and white ceramic ON/SCANNING dome
+ * - State transition spring kick (0.88f -> 1.07f -> 1.0f)
+ * - Dual staggered cyan/blue ripple wave rings (0ms, 110ms stagger, 520ms total)
+ * - Rotating 120-degree radar arc (180 deg/s) while CONNECTING
+ * - Zero object allocations inside onDraw()
  */
 class CeramicPowerDialView @JvmOverloads constructor(
     context: Context,
@@ -34,6 +33,10 @@ class CeramicPowerDialView @JvmOverloads constructor(
     enum class DialState { OFF, CONNECTING, ON }
 
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0xFF38BDF8.toInt()
+    }
     private val scanArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -44,7 +47,8 @@ class CeramicPowerDialView @JvmOverloads constructor(
     private val bezelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
     }
-    private val domePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val offDomePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val onDomePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val specularPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -62,9 +66,14 @@ class CeramicPowerDialView @JvmOverloads constructor(
 
     private val overshootInterpolator = OvershootInterpolator(2.8f)
 
+    // Crossfade & animation loop state
+    private var crossfadeAlpha = 0f
+    private var targetCrossfade = 0f
     private var scanAngleDeg = 0f
+    private var rippleActive = false
+    private var rippleElapsedMs = 0f
     private var lastFrameNanos = 0L
-    private var scanLoopRunning = false
+    private var animLoopRunning = false
 
     private var cx = 0f
     private var cy = 0f
@@ -74,14 +83,15 @@ class CeramicPowerDialView @JvmOverloads constructor(
     var state: DialState = DialState.OFF
         set(value) {
             if (field != value) {
+                val wasOff = field == DialState.OFF
                 field = value
-                rebuildShaders()
+                targetCrossfade = if (value == DialState.OFF) 0f else 1f
                 updateIconColor()
-                if (value == DialState.CONNECTING) {
-                    resumeScanAnimation()
-                } else {
-                    stopScanAnimation()
+                playStateSpringKick()
+                if (value == DialState.ON || (wasOff && value == DialState.CONNECTING)) {
+                    triggerRippleWaves()
                 }
+                startAnimLoop()
                 invalidate()
             }
         }
@@ -99,36 +109,109 @@ class CeramicPowerDialView @JvmOverloads constructor(
     init {
         isClickable = true
         isFocusable = true
+        crossfadeAlpha = 0f
+        targetCrossfade = 0f
+        val density = resources.displayMetrics.density
+        ripplePaint.strokeWidth = (2.5f * density).coerceAtLeast(2f)
         updateIconColor()
     }
 
+    fun triggerRippleWaves() {
+        rippleActive = true
+        rippleElapsedMs = 0f
+        startAnimLoop()
+    }
+
+    private fun playStateSpringKick() {
+        animate().cancel()
+        animate()
+            .scaleX(0.88f)
+            .scaleY(0.88f)
+            .setDuration(70L)
+            .setInterpolator(null)
+            .withEndAction {
+                animate()
+                    .scaleX(1.07f)
+                    .scaleY(1.07f)
+                    .setDuration(130L)
+                    .setInterpolator(null)
+                    .withEndAction {
+                        animate()
+                            .scaleX(1.0f)
+                            .scaleY(1.0f)
+                            .setDuration(160L)
+                            .setInterpolator(overshootInterpolator)
+                            .start()
+                    }
+                    .start()
+            }
+            .start()
+    }
+
     fun resumeScanAnimation() {
-        if (state == DialState.CONNECTING && !scanLoopRunning && isAttachedToWindow) {
-            scanLoopRunning = true
+        if (state == DialState.CONNECTING || rippleActive || abs(crossfadeAlpha - targetCrossfade) > 0.005f) {
+            startAnimLoop()
+        }
+    }
+
+    private fun startAnimLoop() {
+        if (!animLoopRunning && isAttachedToWindow) {
+            animLoopRunning = true
             lastFrameNanos = 0L
             Choreographer.getInstance().postFrameCallback(this)
         }
     }
 
     fun stopScanAnimation() {
-        if (scanLoopRunning) {
-            scanLoopRunning = false
+        if (animLoopRunning) {
+            animLoopRunning = false
             Choreographer.getInstance().removeFrameCallback(this)
         }
     }
 
     override fun doFrame(frameTimeNanos: Long) {
-        if (!scanLoopRunning || state != DialState.CONNECTING) {
-            stopScanAnimation()
-            return
-        }
+        if (!animLoopRunning) return
         val dt = if (lastFrameNanos == 0L) 0.016f
         else ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
         lastFrameNanos = frameTimeNanos
+        val dtMs = dt * 1000f
 
-        scanAngleDeg = (scanAngleDeg + 180f * dt) % 360f
+        var keepRunning = false
+
+        // 280ms dome crossfade interpolation
+        val diff = targetCrossfade - crossfadeAlpha
+        if (abs(diff) > 0.002f) {
+            val step = dtMs / 280f
+            crossfadeAlpha = if (abs(diff) <= step) targetCrossfade
+            else crossfadeAlpha + (if (diff > 0f) step else -step)
+            keepRunning = true
+        } else {
+            crossfadeAlpha = targetCrossfade
+        }
+
+        // Rotating 120-degree radar sweep while CONNECTING (180 deg/s)
+        if (state == DialState.CONNECTING) {
+            scanAngleDeg = (scanAngleDeg + 180f * dt) % 360f
+            keepRunning = true
+        }
+
+        // Dual staggered ripple waves (0ms & 110ms delay, total 520ms)
+        if (rippleActive) {
+            rippleElapsedMs += dtMs
+            if (rippleElapsedMs >= 520f) {
+                rippleActive = false
+                rippleElapsedMs = 0f
+            } else {
+                keepRunning = true
+            }
+        }
+
         invalidate()
-        Choreographer.getInstance().postFrameCallback(this)
+        if (keepRunning) {
+            Choreographer.getInstance().postFrameCallback(this)
+        } else {
+            stopScanAnimation()
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -144,6 +227,7 @@ class CeramicPowerDialView @JvmOverloads constructor(
                 animate().cancel()
                 animate().scaleX(1.0f).scaleY(1.0f).setDuration(280L)
                     .setInterpolator(overshootInterpolator).start()
+                triggerRippleWaves()
                 performClick()
                 return true
             }
@@ -162,9 +246,7 @@ class CeramicPowerDialView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (state == DialState.CONNECTING) {
-            resumeScanAnimation()
-        }
+        resumeScanAnimation()
     }
 
     override fun onDetachedFromWindow() {
@@ -207,7 +289,6 @@ class CeramicPowerDialView @JvmOverloads constructor(
     private fun rebuildShaders() {
         if (domeRadius <= 0f) return
 
-        // Layer 1: Outer glow / radar sweep shader
         glowPaint.shader = RadialGradient(
             cx, cy, outerRadius,
             intArrayOf(0x553E91FF, 0x003E91FF),
@@ -221,7 +302,6 @@ class CeramicPowerDialView @JvmOverloads constructor(
         )
         offRimPaint.color = 0x441F2A3E
 
-        // Layer 2: Ceramic recessed bezel gradient
         bezelPaint.shader = LinearGradient(
             cx, cy - domeRadius - bezelPaint.strokeWidth,
             cx, cy + domeRadius + bezelPaint.strokeWidth,
@@ -230,17 +310,17 @@ class CeramicPowerDialView @JvmOverloads constructor(
             Shader.TileMode.CLAMP
         )
 
-        // Layer 3: 3D ceramic dome (top-left light offset)
         val lightX = cx - domeRadius * 0.28f
         val lightY = cy - domeRadius * 0.30f
-        val domeColors = if (state == DialState.ON || state == DialState.CONNECTING) {
-            intArrayOf(0xFFFFFFFF.toInt(), 0xFFE8F0FA.toInt(), 0xFFBCCCE0.toInt())
-        } else {
-            intArrayOf(0xFF313B4E.toInt(), 0xFF1C2331.toInt(), 0xFF121722.toInt())
-        }
-        domePaint.shader = RadialGradient(
+        onDomePaint.shader = RadialGradient(
             lightX, lightY, domeRadius * 1.48f,
-            domeColors,
+            intArrayOf(0xFFFFFFFF.toInt(), 0xFFE8F0FA.toInt(), 0xFFBCCCE0.toInt()),
+            floatArrayOf(0.0f, 0.56f, 1.0f),
+            Shader.TileMode.CLAMP
+        )
+        offDomePaint.shader = RadialGradient(
+            lightX, lightY, domeRadius * 1.48f,
+            intArrayOf(0xFF313B4E.toInt(), 0xFF1C2331.toInt(), 0xFF121722.toInt()),
             floatArrayOf(0.0f, 0.56f, 1.0f),
             Shader.TileMode.CLAMP
         )
@@ -254,12 +334,29 @@ class CeramicPowerDialView @JvmOverloads constructor(
         }
     }
 
+    private fun drawSingleRipple(canvas: Canvas, startDelayMs: Float) {
+        val localMs = rippleElapsedMs - startDelayMs
+        if (localMs < 0f || localMs > 410f) return
+        val t = (localMs / 410f).coerceIn(0f, 1f)
+        val eased = 1f - (1f - t) * (1f - t)
+        val r = domeRadius * (0.95f + 0.70f * eased)
+        ripplePaint.alpha = ((1f - t) * 200f).toInt().coerceIn(0, 200)
+        canvas.drawCircle(cx, cy, r, ripplePaint)
+    }
+
     override fun onDraw(canvas: Canvas) {
         if (domeRadius <= 0f) return
+
+        // Dual staggered ripple wave rings (0ms, 110ms)
+        if (rippleActive) {
+            drawSingleRipple(canvas, 0f)
+            drawSingleRipple(canvas, 110f)
+        }
 
         // Layer 1: Outer glow / scanning radar arc / subtle OFF rim
         when (state) {
             DialState.ON -> {
+                glowPaint.alpha = (crossfadeAlpha * 255f).toInt().coerceIn(0, 255)
                 canvas.drawCircle(cx, cy, outerRadius, glowPaint)
             }
             DialState.CONNECTING -> {
@@ -276,10 +373,16 @@ class CeramicPowerDialView @JvmOverloads constructor(
         // Layer 2: Recessed ceramic bezel ring
         canvas.drawArc(bezelRect, 0f, 360f, false, bezelPaint)
 
-        // Layer 3: 3D ceramic dome
-        canvas.drawCircle(cx, cy, domeRadius, domePaint)
+        // Layer 3: Crossfaded 3D ceramic dome (OFF dark <-> ON/CONNECTING white ceramic)
+        canvas.drawCircle(cx, cy, domeRadius, offDomePaint)
+        val onAlpha = (crossfadeAlpha * 255f).toInt().coerceIn(0, 255)
+        if (onAlpha > 0) {
+            onDomePaint.alpha = onAlpha
+            canvas.drawCircle(cx, cy, domeRadius, onDomePaint)
+        }
 
         // Layer 4: Specular highlight rim (110 degree top crescent)
+        specularPaint.alpha = (72 + (107f * crossfadeAlpha).toInt()).coerceIn(0, 179)
         canvas.drawArc(specularRect, -145f, 110f, false, specularPaint)
 
         // Layer 5: Centered crisp power symbol
