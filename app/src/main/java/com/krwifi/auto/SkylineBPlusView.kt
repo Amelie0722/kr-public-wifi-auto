@@ -12,8 +12,9 @@ import android.view.View
 import java.util.Calendar
 
 /**
- * Fullscreen background layer rendering 4 seasons x 4 time-of-day sky gradients
- * and a distant Seoul skyline silhouette (including Namsan Tower).
+ * Fullscreen background layer rendering 4 seasons x 4 time-of-day sky gradients,
+ * 14 night stars (20:00~05:00), and a distant Seoul skyline silhouette with
+ * Namsan Tower positioned at the right golden ratio (width * 0.78f).
  * Zero object allocations inside onDraw().
  */
 class SkylineBPlusView @JvmOverloads constructor(
@@ -29,13 +30,21 @@ class SkylineBPlusView @JvmOverloads constructor(
     private val mountainPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val skylinePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val beaconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val beaconGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private val mountainPath = Path()
     private val skylinePath = Path()
 
-    private val starXs = floatArrayOf(0.12f, 0.24f, 0.37f, 0.51f, 0.64f, 0.78f, 0.89f, 0.18f, 0.71f, 0.43f)
-    private val starYs = floatArrayOf(0.08f, 0.14f, 0.06f, 0.11f, 0.07f, 0.13f, 0.09f, 0.21f, 0.18f, 0.16f)
+    // 14 pre-allocated night starlight coordinates (zero allocation in onDraw)
+    private val starXs = floatArrayOf(
+        0.08f, 0.16f, 0.24f, 0.33f, 0.42f, 0.51f, 0.60f,
+        0.69f, 0.76f, 0.85f, 0.92f, 0.19f, 0.63f, 0.88f
+    )
+    private val starYs = floatArrayOf(
+        0.07f, 0.15f, 0.06f, 0.12f, 0.05f, 0.10f, 0.08f,
+        0.14f, 0.06f, 0.12f, 0.08f, 0.23f, 0.20f, 0.21f
+    )
 
     var isNightMode: Boolean = false
         private set
@@ -87,15 +96,16 @@ class SkylineBPlusView @JvmOverloads constructor(
         skyShader = LinearGradient(
             0f, 0f, 0f, h.toFloat(),
             intArrayOf(topColor, midColor, bottomColor),
-            floatArrayOf(0f, 0.58f, 1f),
+            floatArrayOf(0f, 0.56f, 1f),
             Shader.TileMode.CLAMP
         )
         skyPaint.shader = skyShader
 
         mountainPaint.color = if (isNightMode) Color.argb(120, 18, 28, 52) else Color.argb(56, 66, 86, 118)
         skylinePaint.color = if (isNightMode) Color.argb(190, 11, 18, 36) else Color.argb(82, 48, 64, 92)
-        beaconPaint.color = if (isNightMode) Color.argb(230, 255, 112, 112) else Color.argb(150, 232, 92, 92)
-        starPaint.color = Color.argb(155, 224, 236, 255)
+        beaconPaint.color = if (isNightMode) Color.argb(235, 255, 102, 102) else Color.argb(155, 232, 92, 92)
+        beaconGlowPaint.color = if (isNightMode) Color.argb(85, 255, 88, 88) else Color.argb(48, 232, 92, 92)
+        starPaint.color = Color.argb(165, 224, 236, 255)
 
         val wf = w.toFloat()
         val hf = h.toFloat()
@@ -105,28 +115,36 @@ class SkylineBPlusView @JvmOverloads constructor(
         mountainPath.moveTo(0f, hf)
         mountainPath.lineTo(0f, horizonY + hf * 0.04f)
         mountainPath.quadTo(wf * 0.18f, horizonY - hf * 0.07f, wf * 0.36f, horizonY - hf * 0.02f)
-        mountainPath.quadTo(wf * 0.55f, horizonY - hf * 0.09f, wf * 0.72f, horizonY - hf * 0.01f)
-        mountainPath.quadTo(wf * 0.88f, horizonY - hf * 0.05f, wf, horizonY + hf * 0.02f)
+        mountainPath.quadTo(wf * 0.58f, horizonY - hf * 0.08f, wf * 0.78f, horizonY - hf * 0.04f)
+        mountainPath.quadTo(wf * 0.90f, horizonY - hf * 0.02f, wf, horizonY + hf * 0.03f)
         mountainPath.lineTo(wf, hf)
         mountainPath.close()
 
-        // Distant Seoul skyline + Namsan Tower silhouette
+        // Distant Seoul skyline + Namsan Tower shifted to right golden ratio (width * 0.78f)
         skylinePath.reset()
         skylinePath.moveTo(0f, hf)
         skylinePath.lineTo(0f, horizonY + hf * 0.05f)
-        skylinePath.lineTo(wf * 0.07f, horizonY + hf * 0.05f)
-        skylinePath.lineTo(wf * 0.07f, horizonY - hf * 0.01f)
-        skylinePath.lineTo(wf * 0.13f, horizonY - hf * 0.01f)
-        skylinePath.lineTo(wf * 0.13f, horizonY + hf * 0.04f)
-        skylinePath.lineTo(wf * 0.21f, horizonY + hf * 0.04f)
-        skylinePath.lineTo(wf * 0.21f, horizonY - hf * 0.04f)
-        skylinePath.lineTo(wf * 0.28f, horizonY - hf * 0.04f)
-        skylinePath.lineTo(wf * 0.28f, horizonY + hf * 0.03f)
+        skylinePath.lineTo(wf * 0.06f, horizonY + hf * 0.05f)
+        skylinePath.lineTo(wf * 0.06f, horizonY - hf * 0.01f)
+        skylinePath.lineTo(wf * 0.12f, horizonY - hf * 0.01f)
+        skylinePath.lineTo(wf * 0.12f, horizonY + hf * 0.03f)
+        skylinePath.lineTo(wf * 0.20f, horizonY + hf * 0.03f)
+        skylinePath.lineTo(wf * 0.20f, horizonY - hf * 0.05f)
+        skylinePath.lineTo(wf * 0.26f, horizonY - hf * 0.05f)
+        skylinePath.lineTo(wf * 0.26f, horizonY + hf * 0.02f)
+        skylinePath.lineTo(wf * 0.36f, horizonY + hf * 0.02f)
+        skylinePath.lineTo(wf * 0.36f, horizonY - hf * 0.02f)
+        skylinePath.lineTo(wf * 0.43f, horizonY - hf * 0.02f)
+        skylinePath.lineTo(wf * 0.43f, horizonY + hf * 0.03f)
+        skylinePath.lineTo(wf * 0.56f, horizonY + hf * 0.03f)
+        skylinePath.lineTo(wf * 0.56f, horizonY - hf * 0.01f)
+        skylinePath.lineTo(wf * 0.63f, horizonY - hf * 0.01f)
+        skylinePath.lineTo(wf * 0.63f, horizonY + hf * 0.03f)
 
-        // Namsan ridge + N Seoul Tower
-        val tx = wf * 0.54f
+        // Namsan ridge + N Seoul Tower at width * 0.78f
+        val tx = wf * TOWER_CENTER_X_RATIO
         val towerBaseY = horizonY - hf * 0.04f
-        skylinePath.lineTo(wf * 0.44f, horizonY + hf * 0.02f)
+        skylinePath.lineTo(wf * 0.68f, horizonY + hf * 0.02f)
         skylinePath.lineTo(tx - wf * 0.014f, towerBaseY)
         skylinePath.lineTo(tx - wf * 0.008f, towerBaseY - hf * 0.06f)
         skylinePath.lineTo(tx - wf * 0.018f, towerBaseY - hf * 0.065f)
@@ -139,18 +157,14 @@ class SkylineBPlusView @JvmOverloads constructor(
         skylinePath.lineTo(tx + wf * 0.018f, towerBaseY - hf * 0.065f)
         skylinePath.lineTo(tx + wf * 0.008f, towerBaseY - hf * 0.06f)
         skylinePath.lineTo(tx + wf * 0.014f, towerBaseY)
-        skylinePath.lineTo(wf * 0.66f, horizonY + hf * 0.03f)
+        skylinePath.lineTo(wf * 0.87f, horizonY + hf * 0.03f)
 
-        // East Seoul blocks
-        skylinePath.lineTo(wf * 0.72f, horizonY + hf * 0.03f)
-        skylinePath.lineTo(wf * 0.72f, horizonY - hf * 0.03f)
-        skylinePath.lineTo(wf * 0.79f, horizonY - hf * 0.03f)
-        skylinePath.lineTo(wf * 0.79f, horizonY - hf * 0.08f)
-        skylinePath.lineTo(wf * 0.84f, horizonY - hf * 0.08f)
-        skylinePath.lineTo(wf * 0.84f, horizonY + hf * 0.02f)
-        skylinePath.lineTo(wf * 0.92f, horizonY + hf * 0.02f)
-        skylinePath.lineTo(wf * 0.92f, horizonY + hf * 0.05f)
-        skylinePath.lineTo(wf, horizonY + hf * 0.05f)
+        // Far east Seoul blocks
+        skylinePath.lineTo(wf * 0.90f, horizonY + hf * 0.03f)
+        skylinePath.lineTo(wf * 0.90f, horizonY - hf * 0.025f)
+        skylinePath.lineTo(wf * 0.95f, horizonY - hf * 0.025f)
+        skylinePath.lineTo(wf * 0.95f, horizonY + hf * 0.04f)
+        skylinePath.lineTo(wf, horizonY + hf * 0.04f)
         skylinePath.lineTo(wf, hf)
         skylinePath.close()
     }
@@ -171,10 +185,11 @@ class SkylineBPlusView @JvmOverloads constructor(
         canvas.drawPath(mountainPath, mountainPaint)
         canvas.drawPath(skylinePath, skylinePaint)
 
-        // Namsan Tower top beacon
-        val tx = w * 0.54f
+        // Subtle red aviation beacon at Namsan Tower apex (right golden ratio)
+        val tx = w * TOWER_CENTER_X_RATIO
         val beaconY = h * 0.56f - h * 0.04f - h * 0.145f
-        canvas.drawCircle(tx, beaconY, 3.8f, beaconPaint)
+        canvas.drawCircle(tx, beaconY, 9.0f, beaconGlowPaint)
+        canvas.drawCircle(tx, beaconY, 3.6f, beaconPaint)
     }
 
     private fun skyPalette(season: Season, band: TimeBand): Triple<Int, Int, Int> {
@@ -209,6 +224,7 @@ class SkylineBPlusView @JvmOverloads constructor(
     }
 
     companion object {
+        private const val TOWER_CENTER_X_RATIO = 0.78f
         fun isNightHour(hour: Int): Boolean = hour >= 20 || hour < 5
     }
 }

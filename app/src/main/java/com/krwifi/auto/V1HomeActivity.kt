@@ -7,11 +7,17 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.os.Build
@@ -27,14 +33,19 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.animation.DecelerateInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * KRWiFi v0.1.5 Home Activity — Samsung One UI Native Dark Redesign.
@@ -84,7 +95,7 @@ class V1HomeActivity : Activity() {
     private lateinit var statusDotView: View
     private lateinit var statusBadgeText: TextView
     private lateinit var settingsBtn: FrameLayout
-    private lateinit var settingsGearIcon: SettingsGearIconView
+    private lateinit var gearIconDrawable: GearIconDrawable
     private lateinit var heroTitleView: TextView
     private lateinit var heroSubView: TextView
     private lateinit var primaryActionBtn: TextView
@@ -107,6 +118,7 @@ class V1HomeActivity : Activity() {
     private lateinit var skylineView: SkylineBPlusView
     private lateinit var dioramaView: DioramaWorldView
     private lateinit var powerDialView: CeramicPowerDialView
+    private lateinit var glassSheetScrim: View
     private lateinit var glassSettingsSheet: GlassSettingsSheet
     private val fontMedium: Typeface by lazy { resources.getFont(R.font.pretendard_medium) }
     private val fontBold: Typeface by lazy { resources.getFont(R.font.pretendard_bold) }
@@ -162,10 +174,18 @@ class V1HomeActivity : Activity() {
         requestInsetsSync()
         skylineView.refreshTimeState()
         syncNightModeAppearance(skylineView.isNightMode)
+        dioramaView.resumePhysicsLoop()
+        powerDialView.resumeScanAnimation()
         controller.startObserving { snapshot ->
             applyLiveSnapshot(snapshot)
         }
         refreshNearbySignals()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::dioramaView.isInitialized) dioramaView.resumePhysicsLoop()
+        if (::powerDialView.isInitialized) powerDialView.resumeScanAnimation()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -178,7 +198,8 @@ class V1HomeActivity : Activity() {
 
     override fun onStop() {
         debouncedAutoArmTask?.let { uiHandler.removeCallbacks(it) }
-        dioramaView.stopPhysicsLoop()
+        if (::dioramaView.isInitialized) dioramaView.stopPhysicsLoop()
+        if (::powerDialView.isInitialized) powerDialView.stopScanAnimation()
         controller.stopObserving()
         super.onStop()
     }
@@ -387,17 +408,19 @@ class V1HomeActivity : Activity() {
         heroTopRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
 
         settingsBtn = FrameLayout(this).apply {
-            background = pillDrawable(density, COLOR_BG_CARD, COLOR_DIVIDER_CHIP)
+            background = pillDrawable(density, 0x33121A2A, 0x2EFFFFFF)
             isClickable = true
             isFocusable = true
             contentDescription = "설정"
-            settingsGearIcon = SettingsGearIconView(this@V1HomeActivity).apply {
-                setIconTint(COLOR_TEXT_PRIMARY)
+            gearIconDrawable = GearIconDrawable(COLOR_TEXT_PRIMARY)
+            val gearView = ImageView(this@V1HomeActivity).apply {
+                setImageDrawable(gearIconDrawable)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
             }
-            addView(settingsGearIcon, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+            addView(gearView, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
             setOnClickListener {
                 it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                openSettingsSheet()
+                toggleGlassSettingsSheet()
             }
         }
         heroTopRow.addView(settingsBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
@@ -446,34 +469,35 @@ class V1HomeActivity : Activity() {
             dioramaView,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(188)
+                dp(284)
             ).apply { topMargin = dp(8) }
         )
 
         powerDialView = CeramicPowerDialView(this).apply {
             setOnClickListener {
                 it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                dioramaView.triggerImpulse(0.24f)
+                dioramaView.triggerBounce(1.35f)
                 onPrimaryActionTapped()
             }
         }
         heroSection.addView(
             powerDialView,
-            LinearLayout.LayoutParams(dp(96), dp(96)).apply {
+            LinearLayout.LayoutParams(dp(108), dp(108)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
                 topMargin = dp(6)
             }
         )
 
         primaryActionBtn = TextView(this).apply {
-            text = "자동 연결 켜기"
-            textSize = 15f
+            text = "웹 인증 페이지 열기"
+            textSize = 14f
             setTextColor(COLOR_TEXT_PRIMARY)
-            setTypeface(null, Typeface.BOLD)
+            typeface = fontBold
             gravity = Gravity.CENTER
-            minimumHeight = dp(52)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-            background = roundedDrawable(density, COLOR_ACCENT_BLUE, radiusDp = 22f)
+            minimumHeight = dp(48)
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            background = pillDrawable(density, 0x44121A2A, 0x3DFFFFFF)
+            visibility = View.GONE
             isClickable = true
             isFocusable = true
             setOnClickListener {
@@ -484,9 +508,12 @@ class V1HomeActivity : Activity() {
         heroSection.addView(
             primaryActionBtn,
             LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(16) }
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(12)
+            }
         )
 
         secondaryRow = LinearLayout(this).apply {
@@ -557,10 +584,10 @@ class V1HomeActivity : Activity() {
             )
         )
 
-        // Lower One UI Dark Bottom Sheet (#101012)
+        // Lower translucent dark glass bottom sheet bar
         sheetContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = topRoundedDrawable(density, COLOR_BG_SHEET, topRadiusDp = 26f)
+            background = collapsedGlassSheetDrawable(density)
             setPadding(0, dp(4), 0, 0)
         }
         initialSheetLeft = sheetContainer.paddingLeft
@@ -780,15 +807,46 @@ class V1HomeActivity : Activity() {
             )
         )
 
-        glassSettingsSheet = GlassSettingsSheet(this) { homeSsids ->
-            val snap = lastSnapshot
-            if (snap != null) {
-                applyLiveSnapshot(snap)
-            } else {
-                dioramaView.setCategory(DioramaWorldView.resolveCategory(null, homeSsids))
-            }
-        }.apply {
+        glassSheetScrim = View(this).apply {
+            setBackgroundColor(0x66000000)
             visibility = View.GONE
+            alpha = 0f
+            isClickable = true
+            setOnClickListener { hideGlassSettingsSheet() }
+        }
+        rootContainer.addView(
+            glassSheetScrim,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        glassSettingsSheet = GlassSettingsSheet(
+            context = this,
+            onThemeChanged = { homeSsids ->
+                val snap = lastSnapshot
+                val category = DioramaWorldView.resolveCategory(snap?.displaySsid, homeSsids)
+                dioramaView.setCategory(category)
+                dioramaView.triggerBounce(1.25f)
+                if (snap != null) {
+                    applyLiveSnapshot(snap)
+                }
+            },
+            onOpenDetails = {
+                hideGlassSettingsSheet()
+                openSettingsSheet()
+            },
+            onCopyDiagnostics = {
+                hideGlassSettingsSheet()
+                copyQuickSelfDiagnosis()
+            },
+            onCloseRequested = {
+                hideGlassSettingsSheet()
+            }
+        ).apply {
+            visibility = View.GONE
+            alpha = 0f
         }
         rootContainer.addView(
             glassSettingsSheet,
@@ -806,10 +864,74 @@ class V1HomeActivity : Activity() {
         renderDynamicFilterChips()
     }
 
+    private fun toggleGlassSettingsSheet() {
+        if (isGlassSheetVisible) {
+            hideGlassSettingsSheet()
+        } else {
+            showGlassSettingsSheet()
+        }
+    }
+
+    private fun showGlassSettingsSheet() {
+        if (!::glassSettingsSheet.isInitialized || isGlassSheetVisible) return
+        isGlassSheetVisible = true
+        glassSettingsSheet.setCurrentSsid(lastSnapshot?.displaySsid)
+        val managedCount = computeProfileBuckets().mainProfiles.size
+        if (managedCount > 0) glassSettingsSheet.setManagedCount(managedCount)
+        glassSettingsSheet.setPadding(
+            glassSettingsSheet.paddingLeft,
+            glassSettingsSheet.paddingTop,
+            glassSettingsSheet.paddingRight,
+            dp(22) + bottomInsetPx
+        )
+
+        glassSheetScrim.animate().cancel()
+        glassSheetScrim.visibility = View.VISIBLE
+        glassSheetScrim.alpha = 0f
+        glassSheetScrim.animate().alpha(1f).setDuration(220L).start()
+
+        glassSettingsSheet.animate().cancel()
+        glassSettingsSheet.visibility = View.VISIBLE
+        glassSettingsSheet.alpha = 0f
+        glassSettingsSheet.translationY = dp(64).toFloat()
+        glassSettingsSheet.animate()
+            .translationY(0f)
+            .alpha(1f)
+            .setDuration(220L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+    }
+
+    private fun hideGlassSettingsSheet() {
+        if (!::glassSettingsSheet.isInitialized || !isGlassSheetVisible) return
+        isGlassSheetVisible = false
+
+        glassSheetScrim.animate().cancel()
+        glassSheetScrim.animate()
+            .alpha(0f)
+            .setDuration(200L)
+            .withEndAction { glassSheetScrim.visibility = View.GONE }
+            .start()
+
+        glassSettingsSheet.animate().cancel()
+        glassSettingsSheet.animate()
+            .translationY(dp(64).toFloat())
+            .alpha(0f)
+            .setDuration(200L)
+            .withEndAction {
+                glassSettingsSheet.visibility = View.GONE
+                glassSettingsSheet.translationY = 0f
+            }
+            .start()
+    }
+
     private fun syncNightModeAppearance(isNight: Boolean) {
         if (::dioramaView.isInitialized) dioramaView.setNightMode(isNight)
         if (::powerDialView.isInitialized) powerDialView.isNightMode = isNight
         if (::glassSettingsSheet.isInitialized) glassSettingsSheet.setNightMode(isNight)
+        if (::gearIconDrawable.isInitialized) {
+            gearIconDrawable.setColor(if (isNight) COLOR_TEXT_PRIMARY else Color.rgb(22, 30, 46))
+        }
         if (::heroTitleView.isInitialized) {
             heroTitleView.setTextColor(if (isNight) Color.WHITE else Color.rgb(20, 28, 44))
         }
@@ -819,10 +941,16 @@ class V1HomeActivity : Activity() {
     }
 
     private fun applySheetCollapsedState() {
+        val density = resources.displayMetrics.density
         sheetScroll.visibility = if (sheetCollapsed) View.GONE else View.VISIBLE
         sheetMetaView.visibility = if (sheetCollapsed) View.GONE else View.VISIBLE
         sheetChevronView.text = if (sheetCollapsed) "▾" else "▴"
         sheetSpacer.visibility = if (sheetCollapsed) View.VISIBLE else View.GONE
+        sheetContainer.background = if (sheetCollapsed) {
+            collapsedGlassSheetDrawable(density)
+        } else {
+            topRoundedDrawable(density, COLOR_BG_SHEET, topRadiusDp = 24f)
+        }
         sheetContainer.layoutParams = if (sheetCollapsed) {
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -913,6 +1041,23 @@ class V1HomeActivity : Activity() {
         setColor(fillColor)
         val r = topRadiusDp * density
         cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+    }
+
+    private fun collapsedGlassSheetDrawable(density: Float): Drawable {
+        val r = 24f * density
+        val strokePx = (1f * density).toInt().coerceAtLeast(1)
+        val fill = GradientDrawable().apply {
+            setColor(0x66121A2A)
+            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+        }
+        val topBorder = GradientDrawable().apply {
+            setColor(Color.TRANSPARENT)
+            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            setStroke(strokePx, 0x2EFFFFFF)
+        }
+        return LayerDrawable(arrayOf(fill, topBorder)).apply {
+            setLayerInset(1, -strokePx, 0, -strokePx, -strokePx)
+        }
     }
 
     private fun pillDrawable(
@@ -1279,9 +1424,11 @@ class V1HomeActivity : Activity() {
             heroSubView.text = snap.statusHint
                 ?: listOfNotNull("웹 로그인 후 인터넷을 사용할 수 있어요", sig.takeIf { it.isNotBlank() })
                     .joinToString(" · ")
-            primaryActionBtn.text = "웹 로그인 페이지 열기"
+            primaryActionBtn.visibility = View.VISIBLE
+            primaryActionBtn.text = "웹 인증 페이지 열기"
             stylePrimaryButton(density, mode = PRIMARY_PORTAL)
         } else {
+            primaryActionBtn.visibility = View.GONE
             when (snap.visualState) {
                 ConnectionVisualState.IDLE -> {
                     val readyCount = if (profiles.isNotEmpty()) buckets.activeReadyCount else snap.osSuggestionCount
@@ -1299,25 +1446,15 @@ class V1HomeActivity : Activity() {
                     }
                     heroSubView.text = snap.statusHint ?: when {
                         !snap.wifiEnabled -> "Wi-Fi를 켜면 근처 공공 Wi-Fi에 바로 연결돼요"
-                        !autoArmEnabled -> "아래 버튼을 눌러 자동 연결을 다시 켜세요"
+                        !autoArmEnabled -> "다이얼을 눌러 자동 연결을 다시 켜세요"
                         readyCount > 0 -> "앱을 닫아도 근처에 가면 알아서 연결돼요"
-                        else -> "아래 버튼을 눌러 자동 연결을 시작하세요"
+                        else -> "다이얼을 눌러 자동 연결을 시작하세요"
                     }
-                    val isPrimaryEmphasis = !autoArmEnabled || (snap.wifiEnabled && snap.osSuggestionCount == 0)
-                    primaryActionBtn.text = when {
-                        !snap.wifiEnabled -> "Wi-Fi 켜기"
-                        !autoArmEnabled -> "자동 연결 다시 켜기"
-                        snap.osSuggestionCount > 0 -> "자동 연결 일시 중지"
-                        else -> "자동 연결 켜기"
-                    }
-                    stylePrimaryButton(density, mode = if (isPrimaryEmphasis) PRIMARY_BLUE else PRIMARY_NEUTRAL)
                 }
                 ConnectionVisualState.SCANNING -> {
                     statusBadgeText.text = "주변 Wi-Fi 찾는 중"
                     heroTitleView.text = "자동 연결 준비 중"
                     heroSubView.text = snap.statusHint ?: "대기 목록을 확인하고 있어요"
-                    primaryActionBtn.text = "자동 연결 일시 중지"
-                    stylePrimaryButton(density, mode = PRIMARY_NEUTRAL)
                 }
                 ConnectionVisualState.SECURE_CONNECTED -> {
                     val ssidLabel = snap.displaySsid ?: "보안 Wi-Fi"
@@ -1327,8 +1464,6 @@ class V1HomeActivity : Activity() {
                     heroTitleView.text = ssidLabel
                     heroSubView.text = snap.statusHint
                         ?: listOfNotNull(sec, sig.takeIf { it.isNotBlank() }).joinToString(" · ")
-                    primaryActionBtn.text = "연결 끊기"
-                    stylePrimaryButton(density, mode = PRIMARY_NEUTRAL)
                 }
                 ConnectionVisualState.OPEN_WARNING -> {
                     val ssidLabel = snap.displaySsid ?: "비밀번호 없는 Wi-Fi"
@@ -1338,8 +1473,6 @@ class V1HomeActivity : Activity() {
                     heroSubView.text = snap.statusHint
                         ?: listOfNotNull("비밀번호 없음 · 민감 정보 주의", sig.takeIf { it.isNotBlank() })
                             .joinToString(" · ")
-                    primaryActionBtn.text = "연결 끊기"
-                    stylePrimaryButton(density, mode = PRIMARY_NEUTRAL)
                 }
             }
         }
@@ -1444,22 +1577,16 @@ class V1HomeActivity : Activity() {
     private fun stylePrimaryButton(density: Float, mode: Int) {
         when (mode) {
             PRIMARY_PORTAL -> {
-                primaryActionBtn.setTextColor(COLOR_BG_ROOT)
-                primaryActionBtn.background = roundedDrawable(density, COLOR_WARN_AMBER, radiusDp = 22f)
+                primaryActionBtn.setTextColor(Color.WHITE)
+                primaryActionBtn.background = pillDrawable(density, 0x55FF9F0A, 0xAAFFCF7A.toInt())
             }
             PRIMARY_BLUE -> {
                 primaryActionBtn.setTextColor(COLOR_TEXT_PRIMARY)
-                primaryActionBtn.background = roundedDrawable(density, COLOR_ACCENT_BLUE, radiusDp = 22f)
+                primaryActionBtn.background = pillDrawable(density, 0x553E91FF, 0x80FFFFFF.toInt())
             }
             else -> {
                 primaryActionBtn.setTextColor(COLOR_TEXT_PRIMARY)
-                primaryActionBtn.background = roundedDrawable(
-                    density,
-                    COLOR_BG_CARD,
-                    radiusDp = 22f,
-                    strokeColor = COLOR_DIVIDER_CHIP,
-                    strokeWidthDp = 1f
-                )
+                primaryActionBtn.background = pillDrawable(density, 0x44121A2A, 0x3DFFFFFF)
             }
         }
     }
@@ -2106,6 +2233,31 @@ class V1HomeActivity : Activity() {
         }
     }
 
+    private fun copyQuickSelfDiagnosis() {
+        toast("상태 점검 결과를 복사하고 있어요...")
+        controller.runQuickSelfDiagnosis(
+            profiles = profiles,
+            selectedIds = effectiveSelectedIds(),
+            localDomains = localDomainsMap(),
+            masterEnabled = autoArmEnabled,
+            excludeOpenWifi = excludeOpenWifi,
+            excludedCount = computeProfileBuckets().manualExcludedCount
+        ) { report ->
+            val buckets = computeProfileBuckets()
+            val excludedText = if (excludedIds.isEmpty()) "none" else excludedIds.sorted().joinToString(",")
+            val portalDetected = lastSnapshot?.isCaptivePortal == true
+            val uiSection = buildString {
+                appendLine("ui_home_visible=${buckets.mainProfiles.size} ui_hidden_unverified=${buckets.reviewProfiles.size}")
+                appendLine("ui_sheet_collapsed=$sheetCollapsed ui_top_inset_px=$topInsetPx ui_galaxy_guide_loc=settings")
+                append("ui_auto_arm_enabled=$autoArmEnabled ui_excluded_ids=$excludedText ui_portal_detected=$portalDetected")
+            }
+            val fullText = report.formattedText.trimEnd() + "\n" + uiSection
+            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("KRWiFi Status", fullText))
+            toast("점검 결과를 복사했어요.")
+        }
+    }
+
     private fun runAndShowCodeSelfDiagnosis() {
         toast("자동 연결 상태를 점검하고 있어요...")
         controller.runQuickSelfDiagnosis(
@@ -2402,4 +2554,80 @@ class V1HomeActivity : Activity() {
         private const val COLOR_TEXT_CAPTION = 0xFF6B7280.toInt()
         private const val COLOR_HANDLE = 0xFF3F3F46.toInt()
     }
+}
+
+/**
+ * Pure Android Canvas vector Drawable rendering an 8-tooth gear with a center ring.
+ * Zero unicode glyphs or external icon dependencies.
+ */
+class GearIconDrawable(initialColor: Int) : Drawable() {
+
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = initialColor
+    }
+    private val teethPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = initialColor
+    }
+
+    fun setColor(color: Int) {
+        if (strokePaint.color != color) {
+            strokePaint.color = color
+            teethPaint.color = color
+            invalidateSelf()
+        }
+    }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        if (b.isEmpty) return
+        val cx = b.exactCenterX()
+        val cy = b.exactCenterY()
+        val size = minOf(b.width(), b.height()).toFloat()
+        val strokeW = (size * 0.095f).coerceAtLeast(1.8f)
+
+        strokePaint.strokeWidth = strokeW
+        teethPaint.strokeWidth = (size * 0.13f).coerceAtLeast(2.2f)
+
+        val outerR = size * 0.42f
+        val innerR = size * 0.30f
+        val bodyR = size * 0.29f
+        val holeR = size * 0.13f
+
+        // 8 evenly spaced gear teeth
+        for (i in 0 until 8) {
+            val angleRad = i * (PI / 4.0)
+            val cosA = cos(angleRad).toFloat()
+            val sinA = sin(angleRad).toFloat()
+            canvas.drawLine(
+                cx + innerR * cosA,
+                cy + innerR * sinA,
+                cx + outerR * cosA,
+                cy + outerR * sinA,
+                teethPaint
+            )
+        }
+
+        // Gear body ring & center hole
+        canvas.drawCircle(cx, cy, bodyR, strokePaint)
+        canvas.drawCircle(cx, cy, holeR, strokePaint)
+    }
+
+    override fun setAlpha(alpha: Int) {
+        strokePaint.alpha = alpha
+        teethPaint.alpha = alpha
+        invalidateSelf()
+    }
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        strokePaint.colorFilter = colorFilter
+        teethPaint.colorFilter = colorFilter
+        invalidateSelf()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }

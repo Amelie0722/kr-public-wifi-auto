@@ -11,20 +11,24 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.Choreographer
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * Interactive 3D diorama view using Canvas.drawBitmapMesh (4x4 grid) with:
- * - Fixed lower pedestal (Row 3~4, pivotY ~ 88%)
- * - Weighted jelly elasticity on upper rows (Row 0~2)
- * - Volume preservation (scaleX * scaleY ~ 1.0)
- * - Inverse-linked floor contact elliptical shadow
- * - Single state machine (OFF / CONNECTING / ON) + single Choreographer physics loop
- * - Rapid tap interrupt support (<= 200ms impulse accumulation)
+ * - Underdamped 2-axis spring physics (stiffness = 220f, damping = 5.4f, damping ratio ~0.18)
+ * - Direct touch squish, real-time drag shear, elastic rebound, and <= 200ms rapid tap boost (1.25x)
+ * - Continuous micro-breathing (3.4s period) and scanning elastic pulse (1.1s period)
+ * - Fixed wooden pedestal anchor (pivotY = drawTop + drawSize * 0.83f)
+ * - Tightly aligned RadialGradient floor contact shadow (#8A000000 -> #00000000)
  * - Zero object allocations inside onDraw()
  */
 class DioramaWorldView @JvmOverloads constructor(
@@ -48,11 +52,14 @@ class DioramaWorldView @JvmOverloads constructor(
     private val meshRows = 4
     private val vertCount = (meshCols + 1) * (meshRows + 1)
     private val verts = FloatArray(vertCount * 2)
+    private val rowWeights = floatArrayOf(1.00f, 0.86f, 0.46f, 0.12f, 0.00f)
 
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shadowRect = RectF()
+    private val shadowColors = intArrayOf(0x8A000000.toInt(), 0x00000000)
+    private val shadowStops = floatArrayOf(0f, 1f)
 
     private val nightColorFilter: ColorMatrixColorFilter by lazy {
         val cm = ColorMatrix(
@@ -71,12 +78,23 @@ class DioramaWorldView @JvmOverloads constructor(
     private var connectionState: ConnectionState = ConnectionState.OFF
     private var nightMode: Boolean = false
 
-    // Single physics loop state (spring-damper for jelly impulse)
-    private var pos = 0f
-    private var vel = 0f
+    // 2-axis underdamped spring physics (damping ratio ~0.18 -> 3~4 bouncy oscillations)
+    private val stiffness = 220f
+    private val damping = 5.4f
+    private var posY = 0f
+    private var velY = 0f
+    private var posX = 0f
+    private var velX = 0f
+
+    // Continuous idle breathing / scanning pulse state
+    private var breathPhase = 0f
+    private var breathY = 0f
+
     private var lastFrameNanos = 0L
     private var physicsRunning = false
     private var lastTapMs = 0L
+    private var downX = 0f
+    private var isDragging = false
 
     private var drawLeft = 0f
     private var drawTop = 0f
@@ -90,7 +108,7 @@ class DioramaWorldView @JvmOverloads constructor(
         if (currentCategory != category) {
             currentCategory = category
             loadBitmap(category)
-            triggerImpulse(0.22f)
+            triggerBounce(1.05f, 0f)
         }
     }
 
@@ -98,9 +116,9 @@ class DioramaWorldView @JvmOverloads constructor(
         if (connectionState != state) {
             connectionState = state
             when (state) {
-                ConnectionState.OFF -> triggerImpulse(-0.10f)
-                ConnectionState.CONNECTING -> triggerImpulse(0.18f)
-                ConnectionState.ON -> triggerImpulse(0.28f)
+                ConnectionState.OFF -> triggerBounce(-0.35f, 0f)
+                ConnectionState.CONNECTING -> triggerBounce(0.75f, 0.15f)
+                ConnectionState.ON -> triggerBounce(1.15f, 0f)
             }
         }
     }
@@ -114,12 +132,20 @@ class DioramaWorldView @JvmOverloads constructor(
         }
     }
 
+    fun triggerBounce(strength: Float = 1.0f, shearDir: Float = 0f) {
+        velY = (velY + 5.8f * strength).coerceIn(-9.5f, 9.5f)
+        velX = (velX + shearDir * 2.5f).coerceIn(-9.5f, 9.5f)
+        startPhysicsLoop()
+    }
+
     fun triggerImpulse(impulse: Float) {
-        // Accumulate impulse so rapid taps (<= 200ms) interrupt smoothly
-        val now = android.os.SystemClock.uptimeMillis()
-        val boosted = if (now - lastTapMs <= 200L) impulse * 1.15f else impulse
+        val now = SystemClock.uptimeMillis()
+        val boosted = if (now - lastTapMs <= 200L) impulse * 1.25f else impulse
         lastTapMs = now
-        vel = (vel + boosted * 9.5f).coerceIn(-4.2f, 4.2f)
+        triggerBounce(strength = boosted * 4.0f, shearDir = 0f)
+    }
+
+    fun resumePhysicsLoop() {
         startPhysicsLoop()
     }
 
@@ -144,32 +170,95 @@ class DioramaWorldView @JvmOverloads constructor(
         else ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
         lastFrameNanos = frameTimeNanos
 
-        val stiffness = 135f
-        val damping = 12.5f
-        val accel = -stiffness * pos - damping * vel
-        vel += accel * dt
-        pos += vel * dt
-
-        updateMeshVertices(pos)
-        invalidate()
-
-        if (abs(pos) < 0.002f && abs(vel) < 0.015f) {
-            pos = 0f
-            vel = 0f
-            updateMeshVertices(0f)
-            stopPhysicsLoop()
-            invalidate()
-        } else {
-            Choreographer.getInstance().postFrameCallback(this)
+        // Continuous breathing (3.4s) or scanning elastic pulse (1.1s)
+        val isScanning = connectionState == ConnectionState.CONNECTING
+        val period = if (isScanning) 1.1f else 3.4f
+        val amp = if (isScanning) 0.055f else 0.018f
+        breathPhase += dt * ((2.0 * PI) / period).toFloat()
+        if (breathPhase > (2.0 * PI).toFloat()) {
+            breathPhase -= (2.0 * PI).toFloat()
         }
+        breathY = sin(breathPhase) * amp
+
+        if (!isDragging) {
+            val accelY = -stiffness * posY - damping * velY
+            velY = (velY + accelY * dt).coerceIn(-9.5f, 9.5f)
+            posY += velY * dt
+
+            val accelX = -stiffness * posX - damping * velX
+            velX = (velX + accelX * dt).coerceIn(-9.5f, 9.5f)
+            posX += velX * dt
+
+            if (abs(posY) < 0.001f && abs(velY) < 0.005f) {
+                posY = 0f
+                velY = 0f
+            }
+            if (abs(posX) < 0.001f && abs(velX) < 0.005f) {
+                posX = 0f
+                velX = 0f
+            }
+        }
+
+        updateMeshVertices()
+        invalidate()
+        Choreographer.getInstance().postFrameCallback(this)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            triggerImpulse(0.24f)
-            return true
+        if (drawSize <= 0f) return super.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val now = SystemClock.uptimeMillis()
+                val mult = if (now - lastTapMs <= 200L) 1.25f else 1.0f
+                lastTapMs = now
+
+                downX = event.x
+                isDragging = true
+                parent?.requestDisallowInterceptTouchEvent(true)
+
+                val centerX = drawLeft + drawSize * 0.5f
+                val touchOffsetX = ((event.x - centerX) / (drawSize * 0.5f)).coerceIn(-1f, 1f)
+                velY = (velY - 4.8f * mult).coerceIn(-9.5f, 9.5f)
+                velX = (velX + touchOffsetX * 3.8f * mult).coerceIn(-9.5f, 9.5f)
+
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                startPhysicsLoop()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.x - downX
+                posX = (dx / drawSize * 1.4f).coerceIn(-0.45f, 0.45f)
+                posY = -0.08f
+                velX = 0f
+                updateMeshVertices()
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val now = SystemClock.uptimeMillis()
+                val mult = if (now - lastTapMs <= 200L) 1.25f else 1.0f
+                lastTapMs = now
+
+                isDragging = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                velY = (velY + 6.8f * mult).coerceIn(-9.5f, 9.5f)
+                startPhysicsLoop()
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    performClick()
+                }
+                return true
+            }
         }
         return super.onTouchEvent(event)
+    }
+
+    override fun performClick(): Boolean {
+        return super.performClick()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        startPhysicsLoop()
     }
 
     override fun onDetachedFromWindow() {
@@ -179,11 +268,11 @@ class DioramaWorldView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        drawSize = (minOf(w, h) * 0.88f).coerceAtLeast(16f)
+        drawSize = minOf(w * 0.90f, h * 0.94f).coerceAtLeast(16f)
         drawLeft = (w - drawSize) * 0.5f
-        drawTop = (h - drawSize) * 0.44f
+        drawTop = (h - drawSize) * 0.46f
         rebuildGradients()
-        updateMeshVertices(pos)
+        updateMeshVertices()
     }
 
     private fun rebuildGradients() {
@@ -192,45 +281,46 @@ class DioramaWorldView @JvmOverloads constructor(
         val cy = drawTop + drawSize * 0.48f
         if (nightMode) {
             haloPaint.shader = RadialGradient(
-                cx, cy, drawSize * 0.56f,
-                intArrayOf(Color.argb(92, 96, 168, 255), Color.argb(0, 96, 168, 255)),
+                cx, cy, drawSize * 0.54f,
+                intArrayOf(Color.argb(88, 96, 168, 255), Color.argb(0, 96, 168, 255)),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP
             )
-            shadowPaint.color = Color.argb(120, 4, 10, 24)
         } else {
             haloPaint.shader = null
-            shadowPaint.color = Color.argb(46, 26, 40, 66)
         }
+
+        // Pre-allocated unit RadialGradient centered at (0, 0) with radius 1f; stretched via Canvas transform in onDraw()
+        shadowPaint.shader = RadialGradient(
+            0f, 0f, 1f,
+            shadowColors,
+            shadowStops,
+            Shader.TileMode.CLAMP
+        )
     }
 
-    private fun updateMeshVertices(squash: Float) {
+    private fun updateMeshVertices() {
         if (drawSize <= 0f) return
-        val clamped = squash.coerceIn(-0.18f, 0.18f)
-        // Volume preservation: scaleX * scaleY ~ 1.0
-        val scaleY = 1f - clamped
-        val scaleX = 1f / scaleY
-        val pivotY = drawTop + drawSize * 0.88f
+        val scaleY = (1f + (posY + breathY) * 0.24f).coerceIn(0.74f, 1.28f)
+        val scaleX = (1f / sqrt(scaleY.toDouble()).toFloat()).coerceIn(0.84f, 1.22f)
+        val shearPx = posX * drawSize * 0.15f
+
+        val pivotY = drawTop + drawSize * 0.83f
         val pivotX = drawLeft + drawSize * 0.5f
 
         var idx = 0
         for (r in 0..meshRows) {
             val vFrac = r.toFloat() / meshRows
             val baseY = drawTop + drawSize * vFrac
-            // Fixed lower pedestal (Row 3~4), weighted jelly elasticity on upper rows (Row 0~2)
-            val rowWeight = when (r) {
-                0 -> 1.00f
-                1 -> 0.72f
-                2 -> 0.36f
-                else -> 0.0f
-            }
+            val rowWeight = rowWeights[r]
             val effectiveScaleY = 1f + (scaleY - 1f) * rowWeight
             val effectiveScaleX = 1f + (scaleX - 1f) * rowWeight
+            val rowShear = rowWeight * shearPx
 
             for (c in 0..meshCols) {
                 val uFrac = c.toFloat() / meshCols
                 val baseX = drawLeft + drawSize * uFrac
-                verts[idx++] = pivotX + (baseX - pivotX) * effectiveScaleX
+                verts[idx++] = pivotX + (baseX - pivotX) * effectiveScaleX + rowShear
                 verts[idx++] = pivotY + (baseY - pivotY) * effectiveScaleY
             }
         }
@@ -238,7 +328,7 @@ class DioramaWorldView @JvmOverloads constructor(
 
     private fun loadBitmap(category: Category) {
         currentBitmap = BitmapFactory.decodeResource(resources, category.resId)
-        updateMeshVertices(pos)
+        updateMeshVertices()
         invalidate()
     }
 
@@ -246,19 +336,25 @@ class DioramaWorldView @JvmOverloads constructor(
         val bmp = currentBitmap ?: return
         if (drawSize <= 0f) return
 
-        // Night cool-blue halo
+        // Night cool-blue ambient halo
         if (nightMode && haloPaint.shader != null) {
-            canvas.drawCircle(width * 0.5f, drawTop + drawSize * 0.48f, drawSize * 0.56f, haloPaint)
+            canvas.drawCircle(width * 0.5f, drawTop + drawSize * 0.48f, drawSize * 0.54f, haloPaint)
         }
 
-        // Inverse-linked elliptical floor contact shadow
-        val shadowScale = (1f + pos * 0.65f).coerceIn(0.75f, 1.25f)
-        val halfW = drawSize * 0.34f * shadowScale
-        val halfH = drawSize * 0.055f * (1f / shadowScale)
+        // Tightly aligned soft floor contact shadow (RadialGradient #8A000000 -> #00000000)
+        // Width inversely linked to current scaleY
+        val scaleY = (1f + (posY + breathY) * 0.24f).coerceIn(0.74f, 1.28f)
+        val widthFactor = (1f / sqrt(scaleY.toDouble()).toFloat()).coerceIn(0.84f, 1.22f)
+        val halfW = drawSize * 0.36f * widthFactor
+        val halfH = drawSize * 0.058f
         val scx = drawLeft + drawSize * 0.5f
-        val scy = drawTop + drawSize * 0.89f
-        shadowRect.set(scx - halfW, scy - halfH, scx + halfW, scy + halfH)
-        canvas.drawOval(shadowRect, shadowPaint)
+        val scy = drawTop + drawSize * 0.815f
+
+        val save = canvas.save()
+        canvas.translate(scx, scy)
+        canvas.scale(halfW, halfH)
+        canvas.drawCircle(0f, 0f, 1f, shadowPaint)
+        canvas.restoreToCount(save)
 
         // 4x4 mesh jelly diorama
         canvas.drawBitmapMesh(bmp, meshCols, meshRows, verts, 0, null, 0, bitmapPaint)
