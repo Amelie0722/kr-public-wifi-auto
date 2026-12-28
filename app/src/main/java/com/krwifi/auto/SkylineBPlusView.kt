@@ -1,6 +1,8 @@
 package com.krwifi.auto
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -11,15 +13,17 @@ import android.util.AttributeSet
 import android.view.Choreographer
 import android.view.View
 import java.util.Calendar
+import java.util.Random
 import kotlin.math.PI
 import kotlin.math.sin
 
 /**
  * Minimalist fullscreen atmospheric sky background with:
  * - 3-stop atmospheric gradient (4 seasons x 4 time bands, 420ms smooth crossfade)
- * - Subtle radial ambient glow behind the diorama center
- * - Pre-allocated seasonal/time particles (18 falling/floating, 22 night stars)
- * - Summer morning/day subtle diagonal sunlight glow
+ * - 3-blob multi-radial aurora layer (time-adaptive brightness)
+ * - Subtle edge vignette + central diorama floor contact glow
+ * - Static 64x64 grayscale film noise BitmapShader overlay (alpha 5/255 ~= 2%)
+ * - Pre-allocated refined seasonal/time particles (18 falling/floating, 22 night stars)
  * - Exposed readability & parallax APIs: isLightBackground, currentTimeSlot, setParallaxOffset()
  * - Zero object allocations inside onDraw(), single Choreographer loop stopped on pause/stop/detach
  */
@@ -33,7 +37,16 @@ class SkylineBPlusView @JvmOverloads constructor(
     enum class TimeBand { MORNING, DAY, EVENING, NIGHT }
 
     private val skyPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val auroraTopLeftPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val auroraMidRightPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val auroraBottomPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val ambientGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stageContactGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val vignettePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val noisePaint = Paint().apply {
+        alpha = 5 // ~2% static film grain overlay
+        isFilterBitmap = false
+    }
     private val sunRayPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val particlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -109,14 +122,36 @@ class SkylineBPlusView @JvmOverloads constructor(
 
     private val gradientStops = floatArrayOf(0f, 0.54f, 1f)
     private val gradientColors = IntArray(3)
+    private val auroraColors = IntArray(2)
     private val glowColors = IntArray(2)
     private val glowStops = floatArrayOf(0f, 1f)
+    private val contactGlowColors = IntArray(2)
+    private val vignetteColors = IntArray(3)
+    private val vignetteStops = floatArrayOf(0f, 0.55f, 1f)
     private val sunColors = IntArray(2)
     private val sunStops = floatArrayOf(0f, 1f)
 
+    // Static 64x64 film noise texture created once in init (zero allocation in onDraw)
+    private var noiseBitmap: Bitmap? = null
+
     init {
+        initNoiseShader()
         initParticles()
         refreshTimeState(Calendar.getInstance())
+    }
+
+    private fun initNoiseShader() {
+        val size = 64
+        val pixels = IntArray(size * size)
+        val rng = Random(20261228L)
+        for (i in pixels.indices) {
+            val v = rng.nextInt(256)
+            pixels[i] = Color.argb(255, v, v, v)
+        }
+        val bmp = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+        noiseBitmap = bmp
+        noisePaint.shader = BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        noisePaint.alpha = 5 // ~2% static film grain overlay
     }
 
     private fun initParticles() {
@@ -127,14 +162,16 @@ class SkylineBPlusView @JvmOverloads constructor(
             pSpeedY[i] = 0.028f + (seed / 100f) * 0.036f
             pDriftAmp[i] = (8f + (i % 5) * 4.5f) * density
             pPhase[i] = (i * 0.87f) % (2f * PI.toFloat())
-            pSize[i] = (2.8f + (i % 4) * 1.15f) * density
+            // Refined radius: 1.4dp ~ 2.8dp to avoid coarse specks on dark sky/text
+            pSize[i] = (1.4f + (i % 5) * 0.35f) * density
             pAngle[i] = (i * 41f) % 360f
             pSpin[i] = (if (i % 2 == 0) 1f else -1f) * (18f + (i % 5) * 8f)
-            pAlpha[i] = 0.34f + (i % 4) * 0.12f
+            // Refined alpha: 22% ~ 40%
+            pAlpha[i] = 0.22f + (i % 4) * 0.06f
         }
         for (i in 0 until starCount) {
             starPhase[i] = (i * 1.13f) % (2f * PI.toFloat())
-            starRadius[i] = (if (i % 4 == 0) 2.0f else if (i % 2 == 0) 1.45f else 1.1f) * density
+            starRadius[i] = (if (i % 4 == 0) 1.75f else if (i % 2 == 0) 1.35f else 1.0f) * density
         }
     }
 
@@ -318,15 +355,61 @@ class SkylineBPlusView @JvmOverloads constructor(
         val wf = lastW.toFloat()
         val hf = lastH.toFloat()
 
+        // 1) 3-blob multi-radial aurora layer (time-adaptive brightness)
+        if (isNightMode) {
+            auroraColors[0] = Color.argb(31, 0x16, 0x4E, 0x63) // #164E63 @ 12%
+            auroraColors[1] = Color.argb(0, 0x16, 0x4E, 0x63)
+        } else if (currentTimeBand == TimeBand.EVENING) {
+            auroraColors[0] = Color.argb(26, 0x7D, 0xD3, 0xFC)
+            auroraColors[1] = Color.argb(0, 0x7D, 0xD3, 0xFC)
+        } else {
+            auroraColors[0] = Color.argb(34, 0xBA, 0xE6, 0xFD) // soft sky glow
+            auroraColors[1] = Color.argb(0, 0xBA, 0xE6, 0xFD)
+        }
+        auroraTopLeftPaint.shader = RadialGradient(
+            wf * 0.12f, hf * 0.20f, wf * 0.55f,
+            auroraColors, glowStops, Shader.TileMode.CLAMP
+        )
+
+        if (isNightMode) {
+            auroraColors[0] = Color.argb(23, 0x25, 0x63, 0xEB) // #2563EB @ 9%
+            auroraColors[1] = Color.argb(0, 0x25, 0x63, 0xEB)
+        } else if (currentTimeBand == TimeBand.EVENING) {
+            auroraColors[0] = Color.argb(34, 0xFB, 0x92, 0x3C) // warm apricot/purple evening glow
+            auroraColors[1] = Color.argb(0, 0xA8, 0x55, 0xF7)
+        } else {
+            auroraColors[0] = Color.argb(24, 0xE0, 0xF2, 0xFE)
+            auroraColors[1] = Color.argb(0, 0xE0, 0xF2, 0xFE)
+        }
+        auroraMidRightPaint.shader = RadialGradient(
+            wf * 0.90f, hf * 0.42f, wf * 0.48f,
+            auroraColors, glowStops, Shader.TileMode.CLAMP
+        )
+
+        if (isNightMode) {
+            auroraColors[0] = Color.argb(15, 0x7C, 0x3A, 0xED) // #7C3AED @ 6%
+            auroraColors[1] = Color.argb(0, 0x7C, 0x3A, 0xED)
+        } else if (currentTimeBand == TimeBand.EVENING) {
+            auroraColors[0] = Color.argb(24, 0xA7, 0x8B, 0xFA)
+            auroraColors[1] = Color.argb(0, 0xA7, 0x8B, 0xFA)
+        } else {
+            auroraColors[0] = Color.argb(20, 0xE0, 0xE7, 0xFF)
+            auroraColors[1] = Color.argb(0, 0xE0, 0xE7, 0xFF)
+        }
+        auroraBottomPaint.shader = RadialGradient(
+            wf * 0.50f, hf * 0.95f, wf * 0.45f,
+            auroraColors, glowStops, Shader.TileMode.CLAMP
+        )
+
         // Subtle radial ambient glow behind the central diorama stage
         if (isNightMode) {
-            glowColors[0] = Color.argb(58, 72, 134, 232)
+            glowColors[0] = Color.argb(46, 72, 134, 232)
             glowColors[1] = Color.argb(0, 72, 134, 232)
         } else if (currentTimeBand == TimeBand.EVENING) {
-            glowColors[0] = Color.argb(66, 255, 178, 122)
+            glowColors[0] = Color.argb(54, 255, 178, 122)
             glowColors[1] = Color.argb(0, 255, 178, 122)
         } else {
-            glowColors[0] = Color.argb(82, 255, 255, 255)
+            glowColors[0] = Color.argb(66, 255, 255, 255)
             glowColors[1] = Color.argb(0, 255, 255, 255)
         }
         ambientGlowPaint.shader = RadialGradient(
@@ -334,8 +417,27 @@ class SkylineBPlusView @JvmOverloads constructor(
             glowColors, glowStops, Shader.TileMode.CLAMP
         )
 
+        // Central diorama lower stage contact glow (#38BDF8 @ 12%, width 0.62w -> radius 0.31w)
+        val contactAlpha = if (isNightMode) 31 else 18
+        contactGlowColors[0] = Color.argb(contactAlpha, 0x38, 0xBD, 0xF8)
+        contactGlowColors[1] = Color.argb(0, 0x38, 0xBD, 0xF8)
+        stageContactGlowPaint.shader = RadialGradient(
+            wf * 0.5f, hf * 0.60f, wf * 0.31f,
+            contactGlowColors, glowStops, Shader.TileMode.CLAMP
+        )
+
+        // Subtle edge vignette (night 28%, day 8%)
+        val vigAlpha = if (isNightMode) 71 else 20
+        vignetteColors[0] = Color.argb(0, 0, 0, 0)
+        vignetteColors[1] = Color.argb(vigAlpha / 3, 2, 6, 16)
+        vignetteColors[2] = Color.argb(vigAlpha, 2, 6, 16)
+        vignettePaint.shader = RadialGradient(
+            wf * 0.5f, hf * 0.46f, maxOf(wf, hf) * 0.72f,
+            vignetteColors, vignetteStops, Shader.TileMode.CLAMP
+        )
+
         // Summer morning/day subtle diagonal sunlight glow from top-left
-        sunColors[0] = Color.argb(72, 255, 248, 224)
+        sunColors[0] = Color.argb(64, 255, 248, 224)
         sunColors[1] = Color.argb(0, 255, 248, 224)
         sunRayPaint.shader = RadialGradient(
             wf * 0.14f, hf * 0.02f, maxOf(wf, hf) * 0.78f,
@@ -371,10 +473,16 @@ class SkylineBPlusView @JvmOverloads constructor(
         // 1) 3-stop atmospheric sky gradient
         canvas.drawRect(0f, 0f, w, h, skyPaint)
 
-        // 2) Subtle radial glow behind diorama
-        canvas.drawCircle(w * 0.5f, h * 0.44f, minOf(w, h) * 0.68f, ambientGlowPaint)
+        // 2) 3-blob multi-radial aurora stage (zero allocations)
+        canvas.drawRect(0f, 0f, w, h, auroraTopLeftPaint)
+        canvas.drawRect(0f, 0f, w, h, auroraMidRightPaint)
+        canvas.drawRect(0f, 0f, w, h, auroraBottomPaint)
 
-        // 3) Summer morning/day soft diagonal sunlight glow
+        // 3) Subtle radial glow behind diorama + lower stage contact glow
+        canvas.drawCircle(w * 0.5f, h * 0.44f, minOf(w, h) * 0.68f, ambientGlowPaint)
+        canvas.drawCircle(w * 0.5f, h * 0.60f, w * 0.31f, stageContactGlowPaint)
+
+        // 4) Summer morning/day soft diagonal sunlight glow
         val isSummerLight = currentSeason == Season.SUMMER && !isNightMode &&
             (currentTimeBand == TimeBand.MORNING || currentTimeBand == TimeBand.DAY)
         if (isSummerLight) {
@@ -384,11 +492,11 @@ class SkylineBPlusView @JvmOverloads constructor(
             canvas.restoreToCount(save)
         }
 
-        // 4) Night stars (22 subtle twinkling points with parallax)
+        // 5) Night stars (22 subtle twinkling points with parallax)
         if (curNightFactor > 0.02f) {
             for (i in 0 until starCount) {
                 val twinkle = 0.62f + 0.38f * sin(animTimeSec * 1.45f + starPhase[i])
-                val a = (178f * curNightFactor * twinkle).toInt().coerceIn(0, 190)
+                val a = (145f * curNightFactor * twinkle).toInt().coerceIn(0, 155)
                 starPaint.color = Color.argb(a, 226, 238, 255)
                 val sx = w * starXs[i] + parallaxX
                 val sy = h * starYs[i] + parallaxY
@@ -396,20 +504,26 @@ class SkylineBPlusView @JvmOverloads constructor(
             }
         }
 
-        // 5) Seasonal atmospheric particles (18 items with parallax; zero allocations)
+        // 6) Seasonal atmospheric particles (18 items, refined 1.4-2.8dp radius, 22-40% alpha)
         when (currentSeason) {
             Season.WINTER -> drawWinterSnow(canvas, w, h)
             Season.SPRING -> if (!isNightMode) drawSpringPetals(canvas, w, h)
             Season.AUTUMN -> if (!isNightMode) drawAutumnLeaves(canvas, w, h)
             Season.SUMMER -> if (isSummerLight) drawSummerLightMotes(canvas, w, h)
         }
+
+        // 7) Subtle edge vignette
+        canvas.drawRect(0f, 0f, w, h, vignettePaint)
+
+        // 8) Static 2% film noise texture overlay (alpha 5/255)
+        canvas.drawRect(0f, 0f, w, h, noisePaint)
     }
 
     private fun drawSpringPetals(canvas: Canvas, w: Float, h: Float) {
         for (i in 0 until seasonCount) {
             val x = pX[i] * w + sin(animTimeSec * 0.9f + pPhase[i]) * pDriftAmp[i] + parallaxX
             val y = pY[i] * h + parallaxY
-            val a = (pAlpha[i] * 215f).toInt().coerceIn(30, 165)
+            val a = (pAlpha[i] * 255f).toInt().coerceIn(56, 102)
             particlePaint.color = if (i % 2 == 0) {
                 Color.argb(a, 255, 198, 214)
             } else {
@@ -428,10 +542,10 @@ class SkylineBPlusView @JvmOverloads constructor(
         for (i in 0 until seasonCount) {
             val x = pX[i] * w + sin(animTimeSec * 0.65f + pPhase[i]) * (pDriftAmp[i] * 0.7f) + parallaxX
             val y = pY[i] * h + parallaxY
-            val pulse = 0.55f + 0.45f * sin(animTimeSec * 1.2f + pPhase[i])
-            val a = (pAlpha[i] * 140f * pulse).toInt().coerceIn(18, 110)
+            val pulse = 0.65f + 0.35f * sin(animTimeSec * 1.2f + pPhase[i])
+            val a = (pAlpha[i] * 255f * pulse).toInt().coerceIn(45, 96)
             particlePaint.color = Color.argb(a, 255, 250, 226)
-            canvas.drawCircle(x, y, pSize[i] * 0.68f, particlePaint)
+            canvas.drawCircle(x, y, pSize[i], particlePaint)
         }
     }
 
@@ -439,7 +553,7 @@ class SkylineBPlusView @JvmOverloads constructor(
         for (i in 0 until seasonCount) {
             val x = pX[i] * w + sin(animTimeSec * 1.05f + pPhase[i]) * pDriftAmp[i] + parallaxX
             val y = pY[i] * h + parallaxY
-            val a = (pAlpha[i] * 210f).toInt().coerceIn(32, 160)
+            val a = (pAlpha[i] * 255f).toInt().coerceIn(56, 102)
             particlePaint.color = when (i % 3) {
                 0 -> Color.argb(a, 228, 134, 62)
                 1 -> Color.argb(a, 214, 98, 52)
@@ -449,7 +563,7 @@ class SkylineBPlusView @JvmOverloads constructor(
             canvas.translate(x, y)
             canvas.rotate(pAngle[i])
             val r = pSize[i]
-            canvas.drawOval(-r * 1.2f, -r * 0.55f, r * 1.2f, r * 0.55f, particlePaint)
+            canvas.drawOval(-r * 1.15f, -r * 0.55f, r * 1.15f, r * 0.55f, particlePaint)
             canvas.restoreToCount(save)
         }
     }
@@ -458,10 +572,10 @@ class SkylineBPlusView @JvmOverloads constructor(
         for (i in 0 until seasonCount) {
             val x = pX[i] * w + sin(animTimeSec * 0.72f + pPhase[i]) * (pDriftAmp[i] * 0.85f) + parallaxX
             val y = pY[i] * h + parallaxY
-            val baseAlpha = if (isNightMode) 195f else 225f
-            val a = (pAlpha[i] * baseAlpha).toInt().coerceIn(45, 195)
+            // 22% ~ 40% alpha (soft snow, zero coarse gray dots over night text)
+            val a = (pAlpha[i] * 255f).toInt().coerceIn(56, 102)
             particlePaint.color = Color.argb(a, 244, 249, 255)
-            canvas.drawCircle(x, y, pSize[i] * 0.62f, particlePaint)
+            canvas.drawCircle(x, y, pSize[i], particlePaint)
         }
     }
 

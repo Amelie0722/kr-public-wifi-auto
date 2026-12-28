@@ -570,25 +570,52 @@ class V1HomeActivity : Activity() {
             ).apply { topMargin = dp(12) }
         )
 
+        telemetryHudPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), 0, dp(14), 0)
+            background = telemetryHudDrawable(density, isLight = false)
+        }
+        telemetryDotView = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(COLOR_ACCENT_BLUE)
+            }
+        }
+        telemetryHudPill.addView(
+            telemetryDotView,
+            LinearLayout.LayoutParams(dp(7), dp(7)).apply { marginEnd = dp(8) }
+        )
         heroSubView = TextView(this).apply {
-            text = "근처 공공 Wi-Fi에 자동으로 연결해요"
-            textSize = 13f
-            setTextColor(COLOR_TEXT_SECONDARY)
+            text = "대기 · 공공/개인 · 대기 0곳"
+            textSize = 12.5f
+            setTextColor(0xFFF4F7FA.toInt())
             typeface = fontMedium
+            fontFeatureSettings = "tnum"
             setSingleLine(true)
             ellipsize = TextUtils.TruncateAt.END
         }
-        heroSection.addView(
+        telemetryHudPill.addView(
             heroSubView,
             LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6) }
+            )
+        )
+        heroSection.addView(
+            telemetryHudPill,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(36)
+            ).apply {
+                topMargin = dp(8)
+                gravity = Gravity.START
+            }
         )
 
         dioramaView = DioramaWorldView(this).apply {
             setPadding(dp(4), 0, dp(4), 0)
-            minimumHeight = dp(240)
+            minimumHeight = dp(260)
         }
         heroSection.addView(
             dioramaView,
@@ -1400,7 +1427,9 @@ class V1HomeActivity : Activity() {
             dialSubLabelView.visibility = if (effectivePortal) View.VISIBLE else View.GONE
             if (effectivePortal) dialSubLabelView.text = "인증하고 출발"
         }
-        heroSubView.text = formatSceneStatusLine(effectiveCat, dState, effectivePortal, snap?.rssiDbm)
+        val previewBuckets = computeProfileBuckets()
+        val previewReadyCount = if (profiles.isNotEmpty()) previewBuckets.activeReadyCount else (snap?.osSuggestionCount ?: 0)
+        heroSubView.text = formatTelemetryHudLine(dState, effectivePortal, snap?.rssiDbm, snap?.securityType, previewReadyCount)
     }
 
     private fun toggleWifiSheet() {
@@ -2011,6 +2040,61 @@ class V1HomeActivity : Activity() {
         return 0.75f + norm * 0.50f
     }
 
+    private fun telemetryHudDrawable(density: Float, isLight: Boolean): LayerDrawable {
+        val radius = 18f * density
+        val strokePx = (1f * density).toInt().coerceAtLeast(1)
+        val bgColor = if (isLight) 0xE0EAF2F5.toInt() else 0xCC1C2B3B.toInt()
+        val borderColor = if (isLight) 0x4D0F172A else 0x28FFFFFF
+        val highlightColor = if (isLight) 0x66FFFFFF else 0x33FFFFFF
+
+        val outer = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius
+            setColor(bgColor)
+            setStroke(strokePx, borderColor)
+        }
+        val topHighlight = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(highlightColor, Color.TRANSPARENT)
+        ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+        }
+        return LayerDrawable(arrayOf(outer, topHighlight)).apply {
+            setLayerInset(1, strokePx, strokePx, strokePx, (26f * density).toInt())
+        }
+    }
+
+    private fun formatTelemetryHudLine(
+        state: DioramaWorldView.ConnectionState,
+        isPortal: Boolean,
+        rssiDbm: Int?,
+        securityType: Int?,
+        readyCount: Int
+    ): String {
+        val signalText = when {
+            isPortal -> "인증"
+            state == DioramaWorldView.ConnectionState.OFF -> "대기"
+            rssiDbm == null -> if (state == DioramaWorldView.ConnectionState.CONNECTING) "탐색" else "양호"
+            rssiDbm >= -55 -> "매우 강함"
+            rssiDbm >= -67 -> "강함"
+            rssiDbm >= -78 -> "보통"
+            else -> "약함"
+        }
+        val securityText = if (state == DioramaWorldView.ConnectionState.OFF || securityType == null) {
+            "공공/개인"
+        } else {
+            WifiConnectionController.securityLabel(securityType)
+                .replace("비밀번호 없음", "OPEN")
+                .replace("WPA2 보안", "WPA2")
+                .replace("WPA3 보안", "WPA3")
+                .replace("기업용 보안", "보안")
+                .replace("암호화 연결", "보안")
+                .ifBlank { "공공/개인" }
+        }
+        return "$signalText · $securityText · 대기 ${readyCount}곳"
+    }
+
     private fun formatSceneStatusLine(
         category: DioramaWorldView.Category,
         state: DioramaWorldView.ConnectionState,
@@ -2094,26 +2178,35 @@ class V1HomeActivity : Activity() {
         val isLight = if (::skylineView.isInitialized) skylineView.isLightBackground else false
         val badgeAccent = when {
             isPortal -> if (isLight) 0xFFB45309.toInt() else COLOR_WARN_AMBER
-            snap.visualState == ConnectionVisualState.SECURE_CONNECTED -> if (isLight) 0xFF047857.toInt() else COLOR_STATUS_GREEN
+            snap.visualState == ConnectionVisualState.SECURE_CONNECTED -> if (isLight) 0xFF0B6E4F.toInt() else COLOR_STATUS_GREEN
             snap.visualState == ConnectionVisualState.OPEN_WARNING -> if (isLight) 0xFFB45309.toInt() else COLOR_WARN_AMBER
             !snap.wifiEnabled || pausedVisual -> if (isLight) 0xFF334155.toInt() else COLOR_TEXT_SECONDARY
             else -> if (isLight) 0xFF1D4ED8.toInt() else COLOR_ACCENT_BLUE
         }
         val dotColor = badgeAccent
+        val readyCount = if (profiles.isNotEmpty()) buckets.activeReadyCount else snap.osSuggestionCount
 
         (statusDotView.background as? GradientDrawable)?.setColor(dotColor)
         statusBadgePill.background = if (isLight) {
-            pillDrawable(density, 0xCCFFFFFF.toInt(), 0x26101828)
+            pillDrawable(density, 0xE6FFFFFF.toInt(), 0x260F172A)
         } else {
             pillDrawable(density, tintedFill(badgeAccent, 0x24))
         }
         statusBadgeText.setTextColor(badgeAccent)
 
+        if (::telemetryDotView.isInitialized) {
+            (telemetryDotView.background as? GradientDrawable)?.setColor(dotColor)
+        }
+        if (::telemetryHudPill.isInitialized) {
+            telemetryHudPill.background = telemetryHudDrawable(density, isLight)
+        }
+        heroSubView.setTextColor(if (isLight) 0xFF17212B.toInt() else 0xFFF4F7FA.toInt())
+
         if (isPortal) {
             val ssidLabel = snap.displaySsid ?: "공공 Wi-Fi"
             statusBadgeText.text = "웹 로그인 필요"
             heroTitleView.text = ssidLabel
-            heroSubView.text = formatSceneStatusLine(effectiveCat, effectiveDState, true, snap.rssiDbm)
+            heroSubView.text = formatTelemetryHudLine(effectiveDState, true, snap.rssiDbm, snap.securityType, readyCount)
             primaryActionBtn.visibility = View.VISIBLE
             primaryActionBtn.text = "웹 인증 페이지 열기"
             stylePrimaryButton(density, mode = PRIMARY_PORTAL)
@@ -2121,7 +2214,6 @@ class V1HomeActivity : Activity() {
             primaryActionBtn.visibility = View.GONE
             when (snap.visualState) {
                 ConnectionVisualState.IDLE -> {
-                    val readyCount = if (profiles.isNotEmpty()) buckets.activeReadyCount else snap.osSuggestionCount
                     statusBadgeText.text = when {
                         !snap.wifiEnabled -> "Wi-Fi 꺼짐"
                         !autoArmEnabled -> "자동 연결 일시 중지"
@@ -2134,24 +2226,24 @@ class V1HomeActivity : Activity() {
                         readyCount > 0 -> "공공 Wi-Fi ${readyCount}곳 대기"
                         else -> "자동 연결을 켜 보세요"
                     }
-                    heroSubView.text = formatSceneStatusLine(effectiveCat, effectiveDState, false, snap.rssiDbm)
+                    heroSubView.text = formatTelemetryHudLine(effectiveDState, false, snap.rssiDbm, snap.securityType, readyCount)
                 }
                 ConnectionVisualState.SCANNING -> {
                     statusBadgeText.text = "주변 Wi-Fi 찾는 중"
                     heroTitleView.text = "자동 연결 준비 중"
-                    heroSubView.text = formatSceneStatusLine(effectiveCat, effectiveDState, false, snap.rssiDbm)
+                    heroSubView.text = formatTelemetryHudLine(effectiveDState, false, snap.rssiDbm, snap.securityType, readyCount)
                 }
                 ConnectionVisualState.SECURE_CONNECTED -> {
                     val ssidLabel = snap.displaySsid ?: "보안 Wi-Fi"
                     statusBadgeText.text = "연결됨"
                     heroTitleView.text = ssidLabel
-                    heroSubView.text = formatSceneStatusLine(effectiveCat, effectiveDState, false, snap.rssiDbm)
+                    heroSubView.text = formatTelemetryHudLine(effectiveDState, false, snap.rssiDbm, snap.securityType, readyCount)
                 }
                 ConnectionVisualState.OPEN_WARNING -> {
                     val ssidLabel = snap.displaySsid ?: "비밀번호 없는 Wi-Fi"
                     statusBadgeText.text = "비밀번호 없음 · 주의"
                     heroTitleView.text = ssidLabel
-                    heroSubView.text = formatSceneStatusLine(effectiveCat, effectiveDState, false, snap.rssiDbm)
+                    heroSubView.text = formatTelemetryHudLine(effectiveDState, false, snap.rssiDbm, snap.securityType, readyCount)
                 }
             }
         }

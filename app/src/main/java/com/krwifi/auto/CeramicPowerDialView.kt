@@ -14,10 +14,16 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.OvershootInterpolator
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
- * 5-layer 3D ceramic-textured circular power dial with:
+ * 5-layer 3D ceramic-textured tactile circular power dial with:
+ * - 36-tick precision outer ring (every 6th tick major 6dp, minor 3dp)
+ * - Triple bezel (outer shadow ring, 2.5dp slate ring, 1.5dp silver bezel, 1dp top white arc)
+ * - 12 o'clock status LED dot with soft glow (OFF slate, ON emerald 3.5s breath, SCAN amber, PORTAL 1.2s pulse)
  * - 280ms crossfade between dark OFF dome and white ceramic ON/SCANNING dome
  * - State transition spring kick (0.88f -> 1.07f -> 1.0f)
  * - Dual staggered cyan/blue ripple wave rings (0ms, 110ms stagger, 520ms total)
@@ -41,6 +47,28 @@ class CeramicPowerDialView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
+    private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = 0xFFE2E8F0.toInt()
+    }
+    private val outerShadowRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0x73050A13 // #050A13 alpha 45%
+    }
+    private val outerSlateRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0x7364748B // #64748B alpha 45%
+    }
+    private val innerBezelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0x4DCBD5E1 // #CBD5E1 alpha 30%
+    }
+    private val bezelTopArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = 0x73FFFFFF // white alpha 45%
+    }
     private val offRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
     }
@@ -54,15 +82,24 @@ class CeramicPowerDialView @JvmOverloads constructor(
         strokeCap = Paint.Cap.ROUND
         color = 0xB3FFFFFF.toInt()
     }
+    private val ledGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ledCorePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
 
     private val scanRect = RectF()
+    private val outerShadowRect = RectF()
+    private val outerSlateRect = RectF()
+    private val innerBezelRect = RectF()
     private val bezelRect = RectF()
     private val specularRect = RectF()
     private val iconRect = RectF()
+
+    // Precomputed unit cos/sin for 36 ticks (10-degree spacing, starting at -90 deg / 12 o'clock)
+    private val tickCos = FloatArray(36)
+    private val tickSin = FloatArray(36)
 
     private val overshootInterpolator = OvershootInterpolator(2.8f)
 
@@ -70,6 +107,7 @@ class CeramicPowerDialView @JvmOverloads constructor(
     private var crossfadeAlpha = 0f
     private var targetCrossfade = 0f
     private var scanAngleDeg = 0f
+    private var ledTimeSec = 0f
     private var rippleActive = false
     private var rippleElapsedMs = 0f
     private var lastFrameNanos = 0L
@@ -79,12 +117,19 @@ class CeramicPowerDialView @JvmOverloads constructor(
     private var cy = 0f
     private var domeRadius = 0f
     private var outerRadius = 0f
+    private var tickStartRadius = 0f
+    private var majorTickLenPx = 0f
+    private var minorTickLenPx = 0f
+    private var ledCenterY = 0f
+    private var ledRadiusPx = 0f
+    private var ledGlowRadiusPx = 0f
 
     var isPortalWaiting: Boolean = false
         set(value) {
             if (field != value) {
                 field = value
                 updateIconColor()
+                if (value) startAnimLoop()
                 invalidate()
             }
         }
@@ -130,6 +175,11 @@ class CeramicPowerDialView @JvmOverloads constructor(
         targetCrossfade = 0f
         val density = resources.displayMetrics.density
         ripplePaint.strokeWidth = (2.5f * density).coerceAtLeast(2f)
+        for (i in 0 until 36) {
+            val rad = (-90.0 + i * 10.0) * (PI / 180.0)
+            tickCos[i] = cos(rad).toFloat()
+            tickSin[i] = sin(rad).toFloat()
+        }
         updateIconColor()
     }
 
@@ -166,7 +216,7 @@ class CeramicPowerDialView @JvmOverloads constructor(
     }
 
     fun resumeScanAnimation() {
-        if (state == DialState.CONNECTING || rippleActive || abs(crossfadeAlpha - targetCrossfade) > 0.005f) {
+        if (state == DialState.CONNECTING || state == DialState.ON || isPortalWaiting || rippleActive || abs(crossfadeAlpha - targetCrossfade) > 0.005f) {
             startAnimLoop()
         }
     }
@@ -209,6 +259,10 @@ class CeramicPowerDialView @JvmOverloads constructor(
         // Rotating 120-degree radar sweep while CONNECTING (180 deg/s)
         if (state == DialState.CONNECTING) {
             scanAngleDeg = (scanAngleDeg + 180f * dt) % 360f
+            ledTimeSec += dt
+            keepRunning = true
+        } else if (state == DialState.ON || isPortalWaiting) {
+            ledTimeSec += dt
             keepRunning = true
         }
 
