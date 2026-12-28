@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Canvas
@@ -19,6 +20,10 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -119,6 +124,8 @@ class V1HomeActivity : Activity() {
     private lateinit var skylineView: SkylineBPlusView
     private lateinit var dioramaView: DioramaWorldView
     private lateinit var powerDialView: CeramicPowerDialView
+    private lateinit var dialSubLabelView: TextView
+    private lateinit var homeQuickChip: TextView
     private lateinit var glassSheetScrim: View
     private lateinit var glassSettingsSheet: GlassSettingsSheet
     private lateinit var previewBarContainer: LinearLayout
@@ -132,7 +139,46 @@ class V1HomeActivity : Activity() {
     private var previewCategory: DioramaWorldView.Category? = null
     private var previewSeasonIdx: Int? = null
     private var previewTimeIdx: Int? = null
-    private var previewStateMode: Int? = null // null=real, 0=OFF, 1=SCANNING, 2=ON
+    private var previewStateMode: Int? = null // null=real, 0=OFF, 1=SCANNING, 2=ON, 3=PORTAL_WAITING
+
+    // 2-layer gyro parallax sensor state
+    private var sensorManager: SensorManager? = null
+    private var parallaxSensor: Sensor? = null
+    private var parallaxRegistered = false
+    private var filteredTiltX = 0f
+    private var filteredTiltY = 0f
+    private val rotMatrix = FloatArray(9)
+    private val orientAngles = FloatArray(3)
+    private val parallaxListener = object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent) {
+            val rawX: Float
+            val rawY: Float
+            when (event.sensor.type) {
+                Sensor.TYPE_GAME_ROTATION_VECTOR -> {
+                    SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
+                    SensorManager.getOrientation(rotMatrix, orientAngles)
+                    // roll (index 2) -> horizontal tilt, pitch (index 1) -> vertical tilt
+                    rawX = (orientAngles[2] / 0.45f).coerceIn(-1f, 1f)
+                    rawY = ((orientAngles[1] + 0.35f) / 0.45f).coerceIn(-1f, 1f)
+                }
+                Sensor.TYPE_GRAVITY -> {
+                    rawX = (-event.values[0] / 4.5f).coerceIn(-1f, 1f)
+                    rawY = ((event.values[1] - 4.0f) / 4.5f).coerceIn(-1f, 1f)
+                }
+                else -> return
+            }
+            val alpha = 0.12f
+            filteredTiltX += (rawX - filteredTiltX) * alpha
+            filteredTiltY += (rawY - filteredTiltY) * alpha
+            val maxPx = 11f * resources.displayMetrics.density
+            val pxX = filteredTiltX * maxPx
+            val pxY = filteredTiltY * maxPx
+            if (::skylineView.isInitialized) skylineView.setParallaxOffset(pxX, pxY)
+            if (::dioramaView.isInitialized) dioramaView.setParallaxOffset(pxX, pxY)
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    }
 
     private var suppressSheetSwitchEvent = false
     private var insetsListenerInstalled = false
@@ -175,6 +221,10 @@ class V1HomeActivity : Activity() {
         setContentView(rootContainer)
         installWindowInsetsOnce()
 
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        parallaxSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+            ?: sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+
         loadProfiles(forceRemote = false)
         Scheduler.schedule(this)
     }
@@ -184,6 +234,7 @@ class V1HomeActivity : Activity() {
         requestInsetsSync()
         skylineView.refreshTimeState()
         syncNightModeAppearance(skylineView.isNightMode)
+        skylineView.resumeAmbientLoop()
         dioramaView.resumePhysicsLoop()
         powerDialView.resumeScanAnimation()
         controller.startObserving { snapshot ->
@@ -194,8 +245,18 @@ class V1HomeActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (::skylineView.isInitialized) skylineView.resumeAmbientLoop()
         if (::dioramaView.isInitialized) dioramaView.resumePhysicsLoop()
         if (::powerDialView.isInitialized) powerDialView.resumeScanAnimation()
+        registerParallaxSensorIfAllowed()
+    }
+
+    override fun onPause() {
+        unregisterParallaxSensor()
+        if (::skylineView.isInitialized) skylineView.stopAmbientLoop()
+        if (::dioramaView.isInitialized) dioramaView.stopPhysicsLoop()
+        if (::powerDialView.isInitialized) powerDialView.stopScanAnimation()
+        super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -208,11 +269,34 @@ class V1HomeActivity : Activity() {
 
     override fun onStop() {
         debouncedAutoArmTask?.let { uiHandler.removeCallbacks(it) }
+        unregisterParallaxSensor()
         if (::dioramaView.isInitialized) dioramaView.stopPhysicsLoop()
         if (::powerDialView.isInitialized) powerDialView.stopScanAnimation()
         if (::skylineView.isInitialized) skylineView.stopFade()
         controller.stopObserving()
         super.onStop()
+    }
+
+    private fun registerParallaxSensorIfAllowed() {
+        if (parallaxRegistered) return
+        val sm = sensorManager ?: return
+        val sensor = parallaxSensor ?: return
+        val scale = runCatching {
+            Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        }.getOrDefault(1f)
+        if (scale <= 0f) return
+        parallaxRegistered = sm.registerListener(parallaxListener, sensor, SensorManager.SENSOR_DELAY_UI)
+    }
+
+    private fun unregisterParallaxSensor() {
+        if (parallaxRegistered) {
+            sensorManager?.unregisterListener(parallaxListener)
+            parallaxRegistered = false
+        }
+        filteredTiltX = 0f
+        filteredTiltY = 0f
+        if (::skylineView.isInitialized) skylineView.setParallaxOffset(0f, 0f)
+        if (::dioramaView.isInitialized) dioramaView.setParallaxOffset(0f, 0f)
     }
 
     override fun onDestroy() {
@@ -313,6 +397,14 @@ class V1HomeActivity : Activity() {
             if (lp.height != desiredH) {
                 lp.height = desiredH
                 sheetContainer.layoutParams = lp
+            }
+        }
+        if (::homeQuickChip.isInitialized && homeQuickChip.layoutParams is FrameLayout.LayoutParams) {
+            val desiredBottom = dp(74) + safeBottom
+            val qLp = homeQuickChip.layoutParams as FrameLayout.LayoutParams
+            if (qLp.bottomMargin != desiredBottom) {
+                qLp.bottomMargin = desiredBottom
+                homeQuickChip.layoutParams = qLp
             }
         }
     }
@@ -487,13 +579,18 @@ class V1HomeActivity : Activity() {
             ).apply { topMargin = dp(6) }
         )
 
-        dioramaView = DioramaWorldView(this)
+        dioramaView = DioramaWorldView(this).apply {
+            setPadding(dp(4), 0, dp(4), 0)
+        }
+        val dioramaTargetH = (resources.displayMetrics.heightPixels * 0.46f)
+            .toInt()
+            .coerceIn(dp(350), dp(430))
         heroSection.addView(
             dioramaView,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(284)
-            ).apply { topMargin = dp(8) }
+                dioramaTargetH
+            ).apply { topMargin = dp(4) }
         )
 
         powerDialView = CeramicPowerDialView(this).apply {
@@ -507,7 +604,26 @@ class V1HomeActivity : Activity() {
             powerDialView,
             LinearLayout.LayoutParams(dp(108), dp(108)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = dp(6)
+                topMargin = dp(2)
+            }
+        )
+
+        dialSubLabelView = TextView(this).apply {
+            text = ""
+            textSize = 12.5f
+            typeface = fontBold
+            setTextColor(COLOR_WARN_AMBER)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        heroSection.addView(
+            dialSubLabelView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(2)
             }
         )
 
@@ -846,6 +962,45 @@ class V1HomeActivity : Activity() {
             )
         )
 
+        // One-tap 'set as home Wi-Fi' translucent glass capsule just above the 64dp bottom bar
+        homeQuickChip = TextView(this).apply {
+            text = "이 Wi-Fi를 집으로 지정"
+            textSize = 12.5f
+            typeface = fontBold
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setSingleLine(true)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            background = pillDrawable(density, 0xCC162238.toInt(), 0x44FFFFFF)
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                val ssid = lastSnapshot?.displaySsid?.trim()?.removeSurrounding("\"") ?: return@setOnClickListener
+                if (ssid.isEmpty()) return@setOnClickListener
+                val themePrefs = getSharedPreferences(GlassSettingsSheet.PREFS_NAME, Context.MODE_PRIVATE)
+                val updated = (themePrefs.getStringSet(GlassSettingsSheet.KEY_HOME_SSIDS, emptySet()) ?: emptySet()).toMutableSet()
+                updated.add(ssid)
+                themePrefs.edit().putStringSet(GlassSettingsSheet.KEY_HOME_SSIDS, updated).apply()
+                dioramaView.setCategory(DioramaWorldView.Category.HOME)
+                dioramaView.triggerBounce(1.35f)
+                visibility = View.GONE
+                lastSnapshot?.let { snap -> applyLiveSnapshot(snap) }
+                toast("'$ssid'을(를) 내 Wi-Fi(집)로 지정했어요.")
+            }
+        }
+        rootContainer.addView(
+            homeQuickChip,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                bottomMargin = dp(74) + bottomInsetPx
+            }
+        )
+
         // Compact 136dp live preview control bar (bottom overlay, hidden by default)
         previewBarContainer = buildPreviewBar(density)
         rootContainer.addView(
@@ -1105,7 +1260,7 @@ class V1HomeActivity : Activity() {
             }
             else -> { // 상태
                 val items = listOf<Pair<String, Int?>>(
-                    "실제" to null, "OFF" to 0, "스캔 중" to 1, "ON" to 2
+                    "실제" to null, "OFF" to 0, "스캔 중" to 1, "ON" to 2, "포털 대기" to 3
                 )
                 for ((label, mode) in items) {
                     addPreviewChip(density, label, previewStateMode == mode) {
@@ -1150,6 +1305,7 @@ class V1HomeActivity : Activity() {
         collapseWifiSheet(animated = false)
         isPreviewBarVisible = true
         sheetContainer.visibility = View.GONE
+        if (::homeQuickChip.isInitialized) homeQuickChip.visibility = View.GONE
         previewBarContainer.setPadding(dp(14), dp(10), dp(14), dp(12) + bottomInsetPx)
         previewBarContainer.layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1197,36 +1353,46 @@ class V1HomeActivity : Activity() {
     private fun applyPreviewOverrides() {
         skylineView.setPreviewOverride(previewSeasonIdx, previewTimeIdx)
         syncNightModeAppearance(skylineView.isNightMode)
+        dioramaView.setTimeSlot(skylineView.currentTimeSlot)
 
         val snap = lastSnapshot
         val homeSsids = if (::glassSettingsSheet.isInitialized) glassSettingsSheet.getHomeSsids() else emptySet()
         val effectiveCat = previewCategory ?: DioramaWorldView.resolveCategory(snap?.displaySsid, homeSsids)
         dioramaView.setCategory(effectiveCat)
 
+        val previewPortal = previewStateMode == 3
         val dState = when (previewStateMode) {
             0 -> DioramaWorldView.ConnectionState.OFF
-            1 -> DioramaWorldView.ConnectionState.CONNECTING
+            1, 3 -> DioramaWorldView.ConnectionState.CONNECTING
             2 -> DioramaWorldView.ConnectionState.ON
             else -> when {
-                snap?.isConnected == true -> DioramaWorldView.ConnectionState.ON
+                snap?.isConnected == true && !snap.isCaptivePortal -> DioramaWorldView.ConnectionState.ON
                 (snap?.isConnected == true && snap.isCaptivePortal) ||
                     snap?.visualState == ConnectionVisualState.SCANNING -> DioramaWorldView.ConnectionState.CONNECTING
                 else -> DioramaWorldView.ConnectionState.OFF
             }
         }
         dioramaView.setConnectionState(dState)
+        dioramaView.setPortalWaiting(previewPortal || (previewStateMode == null && snap?.isConnected == true && snap.isCaptivePortal))
 
+        val effectivePortal = previewPortal || (previewStateMode == null && snap?.isConnected == true && snap.isCaptivePortal)
+        powerDialView.isPortalWaiting = effectivePortal
         powerDialView.state = when (previewStateMode) {
             0 -> CeramicPowerDialView.DialState.OFF
-            1 -> CeramicPowerDialView.DialState.CONNECTING
+            1, 3 -> CeramicPowerDialView.DialState.CONNECTING
             2 -> CeramicPowerDialView.DialState.ON
             else -> when {
-                snap?.isConnected == true -> CeramicPowerDialView.DialState.ON
+                snap?.isConnected == true && !snap.isCaptivePortal -> CeramicPowerDialView.DialState.ON
                 (snap?.isConnected == true && snap.isCaptivePortal) ||
                     snap?.visualState == ConnectionVisualState.SCANNING -> CeramicPowerDialView.DialState.CONNECTING
                 else -> CeramicPowerDialView.DialState.OFF
             }
         }
+        if (::dialSubLabelView.isInitialized) {
+            dialSubLabelView.visibility = if (effectivePortal) View.VISIBLE else View.GONE
+            if (effectivePortal) dialSubLabelView.text = "인증하고 출발"
+        }
+        heroSubView.text = formatSceneStatusLine(effectiveCat, dState, effectivePortal, snap?.rssiDbm)
     }
 
     private fun toggleWifiSheet() {
@@ -1369,17 +1535,33 @@ class V1HomeActivity : Activity() {
     }
 
     private fun syncNightModeAppearance(isNight: Boolean) {
-        if (::dioramaView.isInitialized) dioramaView.setNightMode(isNight)
+        val isLight = if (::skylineView.isInitialized) skylineView.isLightBackground else !isNight
+        if (::dioramaView.isInitialized) {
+            dioramaView.setNightMode(isNight)
+            if (::skylineView.isInitialized) {
+                dioramaView.setTimeSlot(skylineView.currentTimeSlot)
+            }
+        }
         if (::powerDialView.isInitialized) powerDialView.isNightMode = isNight
         if (::glassSettingsSheet.isInitialized) glassSettingsSheet.setNightMode(isNight)
         if (::gearIconDrawable.isInitialized) {
-            gearIconDrawable.setColor(if (isNight) COLOR_TEXT_PRIMARY else Color.rgb(22, 30, 46))
+            gearIconDrawable.setColor(if (isLight) Color.rgb(16, 24, 40) else COLOR_TEXT_PRIMARY)
         }
         if (::heroTitleView.isInitialized) {
-            heroTitleView.setTextColor(if (isNight) Color.WHITE else Color.rgb(20, 28, 44))
+            heroTitleView.setTextColor(if (isLight) 0xFF101828.toInt() else Color.WHITE)
         }
         if (::heroSubView.isInitialized) {
-            heroSubView.setTextColor(if (isNight) Color.argb(214, 214, 226, 246) else Color.rgb(72, 84, 104))
+            heroSubView.setTextColor(if (isLight) 0xFF334155.toInt() else Color.argb(218, 214, 226, 246))
+        }
+        if (::homeQuickChip.isInitialized) {
+            val density = resources.displayMetrics.density
+            if (isLight) {
+                homeQuickChip.setTextColor(0xFF101828.toInt())
+                homeQuickChip.background = pillDrawable(density, 0xCCFFFFFF.toInt(), 0x33101828)
+            } else {
+                homeQuickChip.setTextColor(Color.WHITE)
+                homeQuickChip.background = pillDrawable(density, 0xCC162238.toInt(), 0x44FFFFFF)
+            }
         }
     }
 
@@ -1814,6 +1996,52 @@ class V1HomeActivity : Activity() {
         }
     }
 
+    private fun rssiToSpeedFactor(rssiDbm: Int?): Float {
+        if (rssiDbm == null) return 1.0f
+        // Map -90 dBm (weak) -> 0.75f, -45 dBm (strong) -> 1.25f
+        val norm = ((rssiDbm + 90f) / 45f).coerceIn(0f, 1f)
+        return 0.75f + norm * 0.50f
+    }
+
+    private fun formatSceneStatusLine(
+        category: DioramaWorldView.Category,
+        state: DioramaWorldView.ConnectionState,
+        isPortal: Boolean,
+        rssiDbm: Int?
+    ): String {
+        val base = when {
+            isPortal -> "웹 인증 대기 · 출발 준비"
+            state == DioramaWorldView.ConnectionState.OFF -> when (category) {
+                DioramaWorldView.Category.AIRPORT -> "탑승교 대기 중"
+                DioramaWorldView.Category.BUS -> "정류장 정차 중"
+                DioramaWorldView.Category.RAIL -> "승강장 정차 중"
+                DioramaWorldView.Category.CAFE -> "카페 · 마감 대기"
+                DioramaWorldView.Category.HOME -> "내 Wi-Fi · 외출 중"
+                DioramaWorldView.Category.CITY -> "도심 · 자동 연결 대기"
+            }
+            state == DioramaWorldView.ConnectionState.CONNECTING -> when (category) {
+                DioramaWorldView.Category.AIRPORT -> "활주로 진입 정렬 중"
+                DioramaWorldView.Category.BUS -> "정류장 · 출발 준비 중"
+                DioramaWorldView.Category.RAIL -> "승강장 · 출발 대기 중"
+                else -> "주변 Wi-Fi 연결 중"
+            }
+            else -> when (category) {
+                DioramaWorldView.Category.AIRPORT -> "인천공항 · 이륙 순항 중"
+                DioramaWorldView.Category.BUS -> "정류장 · 주행 중"
+                DioramaWorldView.Category.RAIL -> "승강장 · 고속 운행 중"
+                DioramaWorldView.Category.CAFE -> "카페 · 따뜻한 연결 중"
+                DioramaWorldView.Category.HOME -> "내 집 · 편안하게 연결됨"
+                DioramaWorldView.Category.CITY -> "도심 · 안정적 연결 중"
+            }
+        }
+        val sig = WifiConnectionController.signalLabel(rssiDbm)
+        return if (sig.isNotBlank() && state != DioramaWorldView.ConnectionState.OFF && !isPortal) {
+            "$base · $sig"
+        } else {
+            base
+        }
+    }
+
     private fun applyLiveSnapshot(snap: WifiConnectionController.LiveWifiSnapshot) {
         lastSnapshot = snap
         val density = resources.displayMetrics.density
@@ -1821,57 +2049,63 @@ class V1HomeActivity : Activity() {
         val isPortal = snap.isConnected && snap.isCaptivePortal
         val buckets = computeProfileBuckets()
 
+        val homeSsids = if (::glassSettingsSheet.isInitialized) glassSettingsSheet.getHomeSsids() else emptySet()
+        val effectiveCat = previewCategory ?: DioramaWorldView.resolveCategory(snap.displaySsid, homeSsids)
+        val effectiveDState = when {
+            isPortal -> DioramaWorldView.ConnectionState.CONNECTING
+            snap.isConnected -> DioramaWorldView.ConnectionState.ON
+            snap.visualState == ConnectionVisualState.SCANNING -> DioramaWorldView.ConnectionState.CONNECTING
+            else -> DioramaWorldView.ConnectionState.OFF
+        }
+
         if (::glassSettingsSheet.isInitialized) {
             glassSettingsSheet.setCurrentSsid(snap.displaySsid)
         }
         if (::dioramaView.isInitialized) {
-            val homeSsids = if (::glassSettingsSheet.isInitialized) glassSettingsSheet.getHomeSsids() else emptySet()
-            dioramaView.setCategory(DioramaWorldView.resolveCategory(snap.displaySsid, homeSsids))
-            val dState = when {
-                snap.isConnected -> DioramaWorldView.ConnectionState.ON
-                isPortal || snap.visualState == ConnectionVisualState.SCANNING -> DioramaWorldView.ConnectionState.CONNECTING
-                else -> DioramaWorldView.ConnectionState.OFF
-            }
-            dioramaView.setConnectionState(dState)
+            dioramaView.setCategory(effectiveCat)
+            dioramaView.setConnectionState(effectiveDState)
+            dioramaView.setPortalWaiting(isPortal)
+            dioramaView.setSpeedFactor(rssiToSpeedFactor(snap.rssiDbm))
         }
         if (::powerDialView.isInitialized) {
+            powerDialView.isPortalWaiting = isPortal
             powerDialView.state = when {
-                snap.isConnected -> CeramicPowerDialView.DialState.ON
                 isPortal || snap.visualState == ConnectionVisualState.SCANNING -> CeramicPowerDialView.DialState.CONNECTING
+                snap.isConnected -> CeramicPowerDialView.DialState.ON
                 else -> CeramicPowerDialView.DialState.OFF
             }
+        }
+        if (::dialSubLabelView.isInitialized) {
+            dialSubLabelView.visibility = if (isPortal) View.VISIBLE else View.GONE
+            if (isPortal) dialSubLabelView.text = "인증하고 출발"
         }
         if (::skylineView.isInitialized) {
             syncNightModeAppearance(skylineView.isNightMode)
         }
 
+        val isLight = if (::skylineView.isInitialized) skylineView.isLightBackground else false
         val badgeAccent = when {
-            isPortal -> COLOR_WARN_AMBER
-            snap.visualState == ConnectionVisualState.SECURE_CONNECTED -> COLOR_STATUS_GREEN
-            snap.visualState == ConnectionVisualState.OPEN_WARNING -> COLOR_WARN_AMBER
-            !snap.wifiEnabled || pausedVisual -> COLOR_TEXT_SECONDARY
-            else -> COLOR_ACCENT_BLUE
+            isPortal -> if (isLight) 0xFFB45309.toInt() else COLOR_WARN_AMBER
+            snap.visualState == ConnectionVisualState.SECURE_CONNECTED -> if (isLight) 0xFF047857.toInt() else COLOR_STATUS_GREEN
+            snap.visualState == ConnectionVisualState.OPEN_WARNING -> if (isLight) 0xFFB45309.toInt() else COLOR_WARN_AMBER
+            !snap.wifiEnabled || pausedVisual -> if (isLight) 0xFF334155.toInt() else COLOR_TEXT_SECONDARY
+            else -> if (isLight) 0xFF1D4ED8.toInt() else COLOR_ACCENT_BLUE
         }
-        val dotColor = when {
-            isPortal -> COLOR_WARN_AMBER
-            snap.visualState == ConnectionVisualState.SECURE_CONNECTED -> COLOR_STATUS_GREEN
-            snap.visualState == ConnectionVisualState.OPEN_WARNING -> COLOR_WARN_AMBER
-            !snap.wifiEnabled || pausedVisual -> COLOR_TEXT_CAPTION
-            else -> COLOR_ACCENT_BLUE
-        }
+        val dotColor = badgeAccent
 
         (statusDotView.background as? GradientDrawable)?.setColor(dotColor)
-        statusBadgePill.background = pillDrawable(density, tintedFill(badgeAccent, 0x24))
+        statusBadgePill.background = if (isLight) {
+            pillDrawable(density, 0xCCFFFFFF.toInt(), 0x26101828)
+        } else {
+            pillDrawable(density, tintedFill(badgeAccent, 0x24))
+        }
         statusBadgeText.setTextColor(badgeAccent)
 
         if (isPortal) {
             val ssidLabel = snap.displaySsid ?: "공공 Wi-Fi"
-            val sig = WifiConnectionController.signalLabel(snap.rssiDbm)
             statusBadgeText.text = "웹 로그인 필요"
             heroTitleView.text = ssidLabel
-            heroSubView.text = snap.statusHint
-                ?: listOfNotNull("웹 로그인 후 인터넷을 사용할 수 있어요", sig.takeIf { it.isNotBlank() })
-                    .joinToString(" · ")
+            heroSubView.text = formatSceneStatusLine(effectiveCat, effectiveDState, true, snap.rssiDbm)
             primaryActionBtn.visibility = View.VISIBLE
             primaryActionBtn.text = "웹 인증 페이지 열기"
             stylePrimaryButton(density, mode = PRIMARY_PORTAL)
@@ -1892,36 +2126,38 @@ class V1HomeActivity : Activity() {
                         readyCount > 0 -> "공공 Wi-Fi ${readyCount}곳 대기"
                         else -> "자동 연결을 켜 보세요"
                     }
-                    heroSubView.text = snap.statusHint ?: when {
-                        !snap.wifiEnabled -> "Wi-Fi를 켜면 근처 공공 Wi-Fi에 바로 연결돼요"
-                        !autoArmEnabled -> "다이얼을 눌러 자동 연결을 다시 켜세요"
-                        readyCount > 0 -> "앱을 닫아도 근처에 가면 알아서 연결돼요"
-                        else -> "다이얼을 눌러 자동 연결을 시작하세요"
-                    }
+                    heroSubView.text = formatSceneStatusLine(effectiveCat, effectiveDState, false, snap.rssiDbm)
                 }
                 ConnectionVisualState.SCANNING -> {
                     statusBadgeText.text = "주변 Wi-Fi 찾는 중"
                     heroTitleView.text = "자동 연결 준비 중"
-                    heroSubView.text = snap.statusHint ?: "대기 목록을 확인하고 있어요"
+                    heroSubView.text = formatSceneStatusLine(effectiveCat, effectiveDState, false, snap.rssiDbm)
                 }
                 ConnectionVisualState.SECURE_CONNECTED -> {
                     val ssidLabel = snap.displaySsid ?: "보안 Wi-Fi"
-                    val sec = WifiConnectionController.securityLabel(snap.securityType)
-                    val sig = WifiConnectionController.signalLabel(snap.rssiDbm)
                     statusBadgeText.text = "연결됨"
                     heroTitleView.text = ssidLabel
-                    heroSubView.text = snap.statusHint
-                        ?: listOfNotNull(sec, sig.takeIf { it.isNotBlank() }).joinToString(" · ")
+                    heroSubView.text = formatSceneStatusLine(effectiveCat, effectiveDState, false, snap.rssiDbm)
                 }
                 ConnectionVisualState.OPEN_WARNING -> {
                     val ssidLabel = snap.displaySsid ?: "비밀번호 없는 Wi-Fi"
-                    val sig = WifiConnectionController.signalLabel(snap.rssiDbm)
                     statusBadgeText.text = "비밀번호 없음 · 주의"
                     heroTitleView.text = ssidLabel
-                    heroSubView.text = snap.statusHint
-                        ?: listOfNotNull("비밀번호 없음 · 민감 정보 주의", sig.takeIf { it.isNotBlank() })
-                            .joinToString(" · ")
+                    heroSubView.text = formatSceneStatusLine(effectiveCat, effectiveDState, false, snap.rssiDbm)
                 }
+            }
+        }
+
+        // Home one-tap quick chip: show ONLY on real personal Wi-Fi, not yet marked home, preview bar hidden
+        if (::homeQuickChip.isInitialized) {
+            val cleanSsid = snap.displaySsid?.trim()?.removeSurrounding("\"")
+            val isPersonal = snap.isConnected && !snap.isManagedSuggestionActive && !snap.ssidMasked &&
+                !cleanSsid.isNullOrEmpty() && findConnectedManagedProfile(snap) == null
+            val alreadyHome = cleanSsid != null && homeSsids.contains(cleanSsid)
+            homeQuickChip.visibility = if (isPersonal && !alreadyHome && !isPreviewBarVisible) {
+                View.VISIBLE
+            } else {
+                View.GONE
             }
         }
 

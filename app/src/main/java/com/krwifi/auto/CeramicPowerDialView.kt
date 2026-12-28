@@ -80,6 +80,15 @@ class CeramicPowerDialView @JvmOverloads constructor(
     private var domeRadius = 0f
     private var outerRadius = 0f
 
+    var isPortalWaiting: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                updateIconColor()
+                invalidate()
+            }
+        }
+
     var state: DialState = DialState.OFF
         set(value) {
             if (field != value) {
@@ -90,6 +99,14 @@ class CeramicPowerDialView @JvmOverloads constructor(
                 playStateSpringKick()
                 if (value == DialState.ON || (wasOff && value == DialState.CONNECTING)) {
                     triggerRippleWaves()
+                }
+                if (value == DialState.ON) {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    postDelayed({
+                        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    }, 90L)
+                } else if (value == DialState.OFF) {
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 }
                 startAnimLoop()
                 invalidate()
@@ -327,10 +344,11 @@ class CeramicPowerDialView @JvmOverloads constructor(
     }
 
     private fun updateIconColor() {
-        iconPaint.color = when (state) {
-            DialState.ON -> 0xFF1E7BFF.toInt()
-            DialState.CONNECTING -> 0xFF38BDF8.toInt()
-            DialState.OFF -> 0xFF7B8BA3.toInt()
+        iconPaint.color = when {
+            isPortalWaiting -> 0xFFF59E0B.toInt()
+            state == DialState.ON -> 0xFF1E7BFF.toInt()
+            state == DialState.CONNECTING -> 0xFF38BDF8.toInt()
+            else -> 0xFF7B8BA3.toInt()
         }
     }
 

@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -19,16 +20,20 @@ import android.view.MotionEvent
 import android.view.View
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Interactive 3D diorama view using Canvas.drawBitmapMesh (4x4 grid) with:
+ * Interactive 2-layer 3D diorama view using Canvas.drawBitmapMesh (4x4 grid) on Base
+ * and physically synchronized Actor layers for AIRPORT, BUS, and RAIL:
  * - Underdamped 2-axis spring physics (stiffness = 220f, damping = 5.4f)
  * - Direct touch squish, real-time drag shear, elastic rebound, and <= 200ms rapid tap boost (1.25x)
- * - 2-phase category swap transition (0~130ms shrink/fade/compress -> bitmap swap -> 130~500ms pop/bounce)
- * - Multi-stage OFF <-> SCANNING <-> ON sequence (powerLevel 340ms fade, dim filter, halo, scan & ON wave rings)
- * - Fixed wooden pedestal anchor (pivotY = 0.83f) & RadialGradient contact shadow (scy = 0.815f)
+ * - 2-phase category swap transition (0~130ms shrink/fade -> bitmap swap -> 130~500ms pop/bounce)
+ * - Synchronized Base <-> Actor transform (posY, posX, breathY, swapScale, swapAlpha) when parked/swapping
+ * - 2-layer gyro parallax: Base 0.45x (max +/-5dp), cruising Actor 1.0x (max +/-11dp)
+ * - Time-of-day color temperature tinting (0=morning, 1=day, 2=evening, 3=night)
+ * - 550ms easeOutCubic state motion transitions for all 6 dioramas with corrected axes
  * - Zero object allocations inside onDraw()
  */
 class DioramaWorldView @JvmOverloads constructor(
@@ -37,16 +42,20 @@ class DioramaWorldView @JvmOverloads constructor(
     defStyleAttr: Int = 0
 ) : View(context, attrs, defStyleAttr), Choreographer.FrameCallback {
 
-    enum class Category(val resId: Int, val label: String) {
-        CITY(R.drawable.diorama_city, "공공·도서관"),
-        BUS(R.drawable.diorama_bus, "버스·휴게소"),
-        CAFE(R.drawable.diorama_cafe, "카페·편의점"),
-        RAIL(R.drawable.diorama_rail, "KTX·철도"),
-        AIRPORT(R.drawable.diorama_airport, "공항"),
-        HOME(R.drawable.diorama_home, "내 Wi-Fi")
+    enum class Category(val baseResId: Int, val actorResId: Int?, val label: String) {
+        CITY(R.drawable.diorama_city, null, "공공·도서관"),
+        BUS(R.drawable.base_bus, R.drawable.actor_bus, "버스·휴게소"),
+        CAFE(R.drawable.diorama_cafe, null, "카페·편의점"),
+        RAIL(R.drawable.base_rail, R.drawable.actor_rail, "KTX·철도"),
+        AIRPORT(R.drawable.base_airport, R.drawable.actor_airport, "공항"),
+        HOME(R.drawable.diorama_home, null, "내 Wi-Fi")
     }
 
     enum class ConnectionState { OFF, CONNECTING, ON }
+
+    private val density = resources.displayMetrics.density
+    private val maxBaseParallaxPx = 5f * density
+    private val maxActorParallaxPx = 11f * density
 
     private val meshCols = 4
     private val meshRows = 4
@@ -55,8 +64,14 @@ class DioramaWorldView @JvmOverloads constructor(
     private val rowWeights = floatArrayOf(1.00f, 0.86f, 0.46f, 0.12f, 0.00f)
 
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val actorPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fxPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fxStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
     private val scanRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = 0xFF38BDF8.toInt()
@@ -65,28 +80,32 @@ class DioramaWorldView @JvmOverloads constructor(
         style = Paint.Style.STROKE
         color = 0xFF3E91FF.toInt()
     }
+
     private val ringRect = RectF()
+    private val actorDestRect = RectF()
+    private val steamPath = Path()
     private val shadowColors = intArrayOf(0x8A000000.toInt(), 0x00000000)
     private val shadowStops = floatArrayOf(0f, 1f)
 
-    // Pre-allocated ColorMatrices for OFF dim + night tint composition
+    // Pre-allocated ColorMatrices (reused, 0 allocations in onDraw)
     private val dimMatrix = ColorMatrix()
-    private val nightMatrix = ColorMatrix(
-        floatArrayOf(
-            0.76f, 0f, 0f, 0f, -8f,
-            0f, 0.84f, 0f, 0f, -4f,
-            0f, 0f, 1.06f, 0f, 14f,
-            0f, 0f, 0f, 1f, 0f
-        )
-    )
+    private val tempMatrix = ColorMatrix()
     private val combinedMatrix = ColorMatrix()
     private var lastFilterKey = -1
 
     private var currentCategory: Category = Category.CITY
     private var pendingCategory: Category? = null
-    private var currentBitmap: Bitmap? = null
+    private var currentBaseBitmap: Bitmap? = null
+    private var currentActorBitmap: Bitmap? = null
     private var connectionState: ConnectionState = ConnectionState.OFF
+    private var portalWaiting: Boolean = false
     private var nightMode: Boolean = false
+    private var timeSlot: Int = 1 // 0=morning, 1=day, 2=evening, 3=night
+    private var speedFactor: Float = 1.0f
+
+    // Parallax inputs (raw px from sensor, clamped per layer)
+    private var rawParallaxX = 0f
+    private var rawParallaxY = 0f
 
     // 2-phase category swap transition state (0~130ms out, 130~500ms in)
     private var swapping = false
@@ -102,7 +121,22 @@ class DioramaWorldView @JvmOverloads constructor(
     private var onWaveActive = false
     private var onWaveElapsedMs = 0f
 
-    // 2-axis underdamped spring physics (damping ratio ~0.18 -> 3~4 bouncy oscillations)
+    // 550ms easeOutCubic actor motion transition (0=OFF, 1=SCAN/PORTAL, 2=ON)
+    private var motionBlend = 0f
+    private var motionFromOffX = 0f
+    private var motionFromOffY = 0f
+    private var motionFromRot = 0f
+    private var motionFromScale = 1f
+    private var motionToOffX = 0f
+    private var motionToOffY = 0f
+    private var motionToRot = 0f
+    private var motionToScale = 1f
+    private var motionElapsedMs = MOTION_TRANSITION_MS
+    private var motionTimeSec = 0f
+    private var railLoopProgress = 0f
+    private var lastMotionTargetKey = -1
+
+    // 2-axis underdamped spring physics
     private val stiffness = 220f
     private val damping = 5.4f
     private var posY = 0f
@@ -124,11 +158,21 @@ class DioramaWorldView @JvmOverloads constructor(
     private var drawTop = 0f
     private var drawSize = 0f
 
+    // Cached current mesh scale for Actor synchronization
+    private var currentMeshScaleX = 1f
+    private var currentMeshScaleY = 1f
+    private var currentShearPx = 0f
+
+    // Pre-allocated streak seeds for airport/bus/rail (zero allocation in onDraw)
+    private val streakSeeds = floatArrayOf(0.0f, 0.21f, 0.43f, 0.64f, 0.82f, 0.55f)
+    private val streakOffsets = floatArrayOf(-0.14f, -0.05f, 0.03f, 0.11f, -0.09f, 0.08f)
+
     init {
-        val density = resources.displayMetrics.density
         scanRingPaint.strokeWidth = (2.2f * density).coerceAtLeast(2f)
         onWavePaint.strokeWidth = (3.0f * density).coerceAtLeast(2.5f)
-        loadBitmap(currentCategory)
+        fxStrokePaint.strokeWidth = (2.2f * density).coerceAtLeast(2f)
+        loadBitmaps(currentCategory)
+        syncMotionTarget(immediate = true)
         applyColorFilterIfNeeded(force = true)
     }
 
@@ -139,7 +183,6 @@ class DioramaWorldView @JvmOverloads constructor(
         swapping = true
         swapElapsedMs = 0f
         swapBitmapSwapped = false
-        // Phase 1 kick: compress downward smoothly
         posY = (posY - 0.22f).coerceIn(-0.45f, 0.45f)
         startPhysicsLoop()
     }
@@ -170,12 +213,45 @@ class DioramaWorldView @JvmOverloads constructor(
                 }
             }
         }
+        syncMotionTarget(immediate = false)
         startPhysicsLoop()
+    }
+
+    fun setPortalWaiting(waiting: Boolean) {
+        if (portalWaiting == waiting) return
+        portalWaiting = waiting
+        syncMotionTarget(immediate = false)
+        invalidate()
+    }
+
+    fun setSpeedFactor(factor: Float) {
+        speedFactor = factor.coerceIn(0.75f, 1.25f)
+    }
+
+    fun setParallaxOffset(pxX: Float, pxY: Float) {
+        rawParallaxX = pxX
+        rawParallaxY = pxY
+        if (!physicsRunning) invalidate()
+    }
+
+    /**
+     * 0=morning (cool sky tint), 1=day (neutral), 2=evening (amber tint), 3=night (cool blue + enhanced glow)
+     */
+    fun setTimeSlot(slot: Int) {
+        val clamped = slot.coerceIn(0, 3)
+        if (timeSlot != clamped) {
+            timeSlot = clamped
+            nightMode = clamped == 3
+            applyColorFilterIfNeeded(force = true)
+            rebuildGradients()
+            invalidate()
+        }
     }
 
     fun setNightMode(enabled: Boolean) {
         if (nightMode != enabled) {
             nightMode = enabled
+            if (enabled) timeSlot = 3 else if (timeSlot == 3) timeSlot = 1
             applyColorFilterIfNeeded(force = true)
             rebuildGradients()
             invalidate()
@@ -214,13 +290,77 @@ class DioramaWorldView @JvmOverloads constructor(
         }
     }
 
+    private fun effectiveStateBucket(): Int {
+        return when {
+            portalWaiting && connectionState != ConnectionState.OFF -> 1
+            connectionState == ConnectionState.CONNECTING -> 1
+            connectionState == ConnectionState.ON -> 2
+            else -> 0
+        }
+    }
+
+    private fun syncMotionTarget(immediate: Boolean) {
+        val cat = currentCategory
+        val bucket = effectiveStateBucket()
+        val targetKey = cat.ordinal * 10 + bucket
+        if (!immediate && targetKey == lastMotionTargetKey) return
+
+        // Current interpolated pose becomes starting point
+        val curT = (motionElapsedMs / MOTION_TRANSITION_MS).coerceIn(0f, 1f)
+        val curEased = easeOutCubic(curT)
+        val curOffX = lerp(motionFromOffX, motionToOffX, curEased)
+        val curOffY = lerp(motionFromOffY, motionToOffY, curEased)
+        val curRot = lerp(motionFromRot, motionToRot, curEased)
+        val curScale = lerp(motionFromScale, motionToScale, curEased)
+
+        var toOffX = 0f
+        var toOffY = 0f
+        var toRot = 0f
+        var toScale = 1f
+
+        when (cat) {
+            Category.AIRPORT -> when (bucket) {
+                0 -> { toOffX = 0.06f; toOffY = 0.11f; toRot = 0f; toScale = 0.95f }
+                1 -> { toOffX = -0.01f; toOffY = 0.05f; toRot = 0f; toScale = 0.98f }
+                else -> { toOffX = -0.02f; toOffY = -0.21f; toRot = 11f; toScale = 1.0f }
+            }
+            Category.BUS -> when (bucket) {
+                0 -> { toOffX = 0.02f; toOffY = 0.13f; toRot = 0f; toScale = 1.0f }
+                1 -> { toOffX = 0.02f; toOffY = 0.13f; toRot = 0f; toScale = 1.0f }
+                else -> { toOffX = 0.02f; toOffY = 0.13f; toRot = 0f; toScale = 1.0f }
+            }
+            Category.RAIL -> when (bucket) {
+                0 -> { toOffX = 0.01f; toOffY = 0.09f; toRot = 0f; toScale = 1.0f }
+                1 -> { toOffX = 0.01f; toOffY = 0.09f; toRot = 0f; toScale = 1.0f }
+                else -> { toOffX = 0f; toOffY = 0f; toRot = 0f; toScale = 1.0f }
+            }
+            else -> {
+                toOffX = 0f; toOffY = 0f; toRot = 0f; toScale = 1.0f
+            }
+        }
+
+        if (immediate) {
+            motionFromOffX = toOffX; motionToOffX = toOffX
+            motionFromOffY = toOffY; motionToOffY = toOffY
+            motionFromRot = toRot; motionToRot = toRot
+            motionFromScale = toScale; motionToScale = toScale
+            motionElapsedMs = MOTION_TRANSITION_MS
+        } else {
+            motionFromOffX = curOffX; motionToOffX = toOffX
+            motionFromOffY = curOffY; motionToOffY = toOffY
+            motionFromRot = curRot; motionToRot = toRot
+            motionFromScale = curScale; motionToScale = toScale
+            motionElapsedMs = 0f
+        }
+        lastMotionTargetKey = targetKey
+    }
+
     private fun applyColorFilterIfNeeded(force: Boolean = false) {
         val pQuant = (powerLevel * 100f).toInt().coerceIn(0, 100)
-        val key = pQuant + if (nightMode) 1000 else 0
+        val key = pQuant + timeSlot * 1000
         if (!force && key == lastFilterKey) return
         lastFilterKey = key
 
-        // OFF (0f): saturation 0.25f, brightness 0.52f -> ON (1f): saturation 1.0f, brightness 1.0f
         val sat = 0.25f + 0.75f * powerLevel
         val bri = 0.52f + 0.48f * powerLevel
 
@@ -230,12 +370,22 @@ class DioramaWorldView @JvmOverloads constructor(
         arr[5] *= bri; arr[6] *= bri; arr[7] *= bri
         arr[10] *= bri; arr[11] *= bri; arr[12] *= bri
 
+        val (rMul, gMul, bMul, bOff) = when (timeSlot) {
+            0 -> floatArrayOf(0.96f, 1.00f, 1.05f, 0f)   // Morning cool crisp
+            2 -> floatArrayOf(1.07f, 0.98f, 0.89f, 0f)   // Evening warm amber
+            3 -> floatArrayOf(0.86f, 0.93f, 1.08f, 6f)   // Night cool blue
+            else -> floatArrayOf(1.00f, 1.00f, 1.00f, 0f) // Day neutral
+        }
+        tempMatrix.reset()
+        val tArr = tempMatrix.array
+        tArr[0] = rMul; tArr[6] = gMul; tArr[12] = bMul; tArr[14] = bOff
+
         combinedMatrix.reset()
         combinedMatrix.postConcat(dimMatrix)
-        if (nightMode) {
-            combinedMatrix.postConcat(nightMatrix)
-        }
-        bitmapPaint.colorFilter = ColorMatrixColorFilter(combinedMatrix)
+        combinedMatrix.postConcat(tempMatrix)
+        val filter = ColorMatrixColorFilter(combinedMatrix)
+        bitmapPaint.colorFilter = filter
+        actorPaint.colorFilter = filter
     }
 
     override fun doFrame(frameTimeNanos: Long) {
@@ -244,6 +394,7 @@ class DioramaWorldView @JvmOverloads constructor(
         else ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
         lastFrameNanos = frameTimeNanos
         val dtMs = dt * 1000f
+        motionTimeSec += dt * speedFactor
 
         // 1) Interpolate powerLevel over 340ms
         val powerDiff = targetPowerLevel - powerLevel
@@ -256,7 +407,20 @@ class DioramaWorldView @JvmOverloads constructor(
             powerLevel = targetPowerLevel
         }
 
-        // 2) 2-phase category swap transition (0~130ms out, 130ms bitmap swap, 130~500ms in)
+        // 2) 550ms easeOutCubic actor pose transition
+        if (motionElapsedMs < MOTION_TRANSITION_MS) {
+            motionElapsedMs = (motionElapsedMs + dtMs).coerceAtMost(MOTION_TRANSITION_MS)
+        }
+        motionBlend = easeOutCubic((motionElapsedMs / MOTION_TRANSITION_MS).coerceIn(0f, 1f))
+
+        // Rail continuous diagonal pass loop (1.8s / speedFactor)
+        if (currentCategory == Category.RAIL && effectiveStateBucket() == 2) {
+            railLoopProgress = (railLoopProgress + dt * (speedFactor / 1.8f)) % 1f
+        } else {
+            railLoopProgress = 0.5f
+        }
+
+        // 3) 2-phase category swap transition (0~130ms out, 130ms bitmap swap, 130~500ms in)
         if (swapping) {
             swapElapsedMs += dtMs
             if (swapElapsedMs < 130f) {
@@ -268,7 +432,8 @@ class DioramaWorldView @JvmOverloads constructor(
                     swapBitmapSwapped = true
                     pendingCategory?.let {
                         currentCategory = it
-                        loadBitmap(it)
+                        loadBitmaps(it)
+                        syncMotionTarget(immediate = true)
                     }
                     pendingCategory = null
                     triggerBounce(1.55f, shearDir = 0.35f)
@@ -285,8 +450,8 @@ class DioramaWorldView @JvmOverloads constructor(
             }
         }
 
-        // 3) Scan pulse ring (1.1s cycle) & ON energy wave ring (480ms one-shot)
-        if (connectionState == ConnectionState.CONNECTING) {
+        // 4) Scan pulse ring (1.1s cycle) & ON energy wave ring (480ms one-shot)
+        if (connectionState == ConnectionState.CONNECTING || portalWaiting) {
             scanRingPhase += dt / 1.1f
             if (scanRingPhase >= 1f) scanRingPhase -= 1f
         }
@@ -298,8 +463,8 @@ class DioramaWorldView @JvmOverloads constructor(
             }
         }
 
-        // 4) Continuous breathing: stops when OFF (powerLevel ~ 0), 1.0s pulse when SCANNING, 3.4s when ON
-        if (connectionState == ConnectionState.CONNECTING) {
+        // 5) Continuous breathing (OFF=0, SCAN/PORTAL=1.0s, ON=3.4s)
+        if (connectionState == ConnectionState.CONNECTING || portalWaiting) {
             breathPhase += dt * ((2.0 * PI) / 1.0).toFloat()
             if (breathPhase > (2.0 * PI).toFloat()) breathPhase -= (2.0 * PI).toFloat()
             breathY = sin(breathPhase) * 0.055f
@@ -311,7 +476,7 @@ class DioramaWorldView @JvmOverloads constructor(
             breathY = 0f
         }
 
-        // 5) 2-axis underdamped spring physics
+        // 6) 2-axis underdamped spring physics
         if (!isDragging) {
             val accelY = -stiffness * posY - damping * velY
             velY = (velY + accelY * dt).coerceIn(-9.5f, 9.5f)
@@ -400,9 +565,9 @@ class DioramaWorldView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        drawSize = minOf(w * 0.90f, h * 0.94f).coerceAtLeast(16f)
+        drawSize = minOf(w * 0.96f, h * 0.95f).coerceAtLeast(16f)
         drawLeft = (w - drawSize) * 0.5f
-        drawTop = (h - drawSize) * 0.46f
+        drawTop = (h - drawSize) * 0.50f
         rebuildGradients()
         updateMeshVertices()
     }
@@ -410,24 +575,22 @@ class DioramaWorldView @JvmOverloads constructor(
     private fun rebuildGradients() {
         if (drawSize <= 0f) return
         val cx = width * 0.5f
-        val cy = drawTop + drawSize * 0.48f
+        val cy = drawTop + drawSize * 0.50f
         if (nightMode) {
             haloPaint.shader = RadialGradient(
-                cx, cy, drawSize * 0.54f,
-                intArrayOf(Color.argb(96, 96, 168, 255), Color.argb(0, 96, 168, 255)),
+                cx, cy, drawSize * 0.56f,
+                intArrayOf(Color.argb(104, 96, 168, 255), Color.argb(0, 96, 168, 255)),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP
             )
         } else {
             haloPaint.shader = RadialGradient(
-                cx, cy, drawSize * 0.50f,
-                intArrayOf(Color.argb(64, 62, 145, 255), Color.argb(0, 62, 145, 255)),
+                cx, cy, drawSize * 0.52f,
+                intArrayOf(Color.argb(72, 62, 145, 255), Color.argb(0, 62, 145, 255)),
                 floatArrayOf(0f, 1f),
                 Shader.TileMode.CLAMP
             )
         }
-
-        // Pre-allocated unit RadialGradient centered at (0, 0) with radius 1f; stretched via Canvas transform in onDraw()
         shadowPaint.shader = RadialGradient(
             0f, 0f, 1f,
             shadowColors,
@@ -438,12 +601,17 @@ class DioramaWorldView @JvmOverloads constructor(
 
     private fun updateMeshVertices() {
         if (drawSize <= 0f) return
-        val baseStateScale = 0.90f + 0.10f * powerLevel
+        val baseStateScale = 0.92f + 0.08f * powerLevel
         val totalBaseScale = baseStateScale * swapScale
-        val scaleY = ((1f + (posY + breathY) * 0.24f) * totalBaseScale).coerceIn(0.68f, 1.32f)
-        val scaleX = ((1f / sqrt((1f + (posY + breathY) * 0.24f).coerceIn(0.74f, 1.28f).toDouble()).toFloat()) * totalBaseScale)
+        val jellyFactor = (1f + (posY + breathY) * 0.24f).coerceIn(0.74f, 1.28f)
+        val scaleY = (jellyFactor * totalBaseScale).coerceIn(0.68f, 1.32f)
+        val scaleX = ((1f / sqrt(jellyFactor.toDouble()).toFloat()) * totalBaseScale)
             .coerceIn(0.76f, 1.24f)
         val shearPx = posX * drawSize * 0.15f
+
+        currentMeshScaleX = scaleX
+        currentMeshScaleY = scaleY
+        currentShearPx = shearPx
 
         val pivotY = drawTop + drawSize * 0.83f
         val pivotX = drawLeft + drawSize * 0.5f
@@ -466,50 +634,59 @@ class DioramaWorldView @JvmOverloads constructor(
         }
     }
 
-    private fun loadBitmap(category: Category) {
-        currentBitmap = BitmapFactory.decodeResource(resources, category.resId)
+    private fun loadBitmaps(category: Category) {
+        currentBaseBitmap = BitmapFactory.decodeResource(resources, category.baseResId)
+        currentActorBitmap = category.actorResId?.let {
+            BitmapFactory.decodeResource(resources, it)
+        }
         updateMeshVertices()
         invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
-        val bmp = currentBitmap ?: return
+        val baseBmp = currentBaseBitmap ?: return
         if (drawSize <= 0f) return
 
-        val scx = drawLeft + drawSize * 0.5f
-        val scy = drawTop + drawSize * 0.815f
+        val baseParX = (rawParallaxX * 0.45f).coerceIn(-maxBaseParallaxPx, maxBaseParallaxPx)
+        val baseParY = (rawParallaxY * 0.45f).coerceIn(-maxBaseParallaxPx, maxBaseParallaxPx)
+        val actorParX = rawParallaxX.coerceIn(-maxActorParallaxPx, maxActorParallaxPx)
+        val actorParY = rawParallaxY.coerceIn(-maxActorParallaxPx, maxActorParallaxPx)
 
-        // Halo glow scaled by powerLevel (0% when OFF -> 100% when ON)
+        val scx = drawLeft + drawSize * 0.5f + baseParX
+        val scy = drawTop + drawSize * 0.815f + baseParY
+
+        // 1) Halo glow behind diorama
         val haloAlpha = (powerLevel * 255f).toInt().coerceIn(0, 255)
         if (haloAlpha > 2 && haloPaint.shader != null) {
             haloPaint.alpha = haloAlpha
-            canvas.drawCircle(width * 0.5f, drawTop + drawSize * 0.48f, drawSize * 0.54f, haloPaint)
+            canvas.drawCircle(width * 0.5f + baseParX * 0.5f, drawTop + drawSize * 0.50f + baseParY * 0.5f, drawSize * 0.54f, haloPaint)
         }
 
-        // Tightly aligned soft floor contact shadow (RadialGradient #8A000000 -> #00000000)
+        // 2) Floor contact shadow
         val jellyY = (1f + (posY + breathY) * 0.24f).coerceIn(0.74f, 1.28f)
         val widthFactor = (1f / sqrt(jellyY.toDouble()).toFloat()).coerceIn(0.84f, 1.22f)
-        val stateWidthFactor = 0.90f + 0.10f * powerLevel
+        val stateWidthFactor = 0.92f + 0.08f * powerLevel
         val halfW = drawSize * 0.36f * widthFactor * stateWidthFactor * swapScale
-        val halfH = drawSize * 0.058f * stateWidthFactor
-        val save = canvas.save()
+        val halfH = drawSize * 0.056f * stateWidthFactor
+        val saveShadow = canvas.save()
         canvas.translate(scx, scy)
         canvas.scale(halfW, halfH)
         canvas.drawCircle(0f, 0f, 1f, shadowPaint)
-        canvas.restoreToCount(save)
+        canvas.restoreToCount(saveShadow)
 
-        // SCANNING repeating cyan pulse oval ring from pedestal center
-        if (connectionState == ConnectionState.CONNECTING) {
+        // 3) SCANNING / PORTAL pulse oval ring
+        if (connectionState == ConnectionState.CONNECTING || portalWaiting) {
             val t = scanRingPhase
             val eased = 1f - (1f - t) * (1f - t)
             val rx = drawSize * (0.20f + 0.36f * eased)
             val ry = drawSize * (0.045f + 0.085f * eased)
             ringRect.set(scx - rx, scy - ry, scx + rx, scy + ry)
+            scanRingPaint.color = if (portalWaiting) 0xFFFACC15.toInt() else 0xFF38BDF8.toInt()
             scanRingPaint.alpha = ((1f - t) * 210f).toInt().coerceIn(0, 210)
             canvas.drawOval(ringRect, scanRingPaint)
         }
 
-        // ON 1-shot energy wave oval ring (480ms)
+        // 4) ON 1-shot energy wave oval ring (480ms)
         if (onWaveActive) {
             val t = (onWaveElapsedMs / 480f).coerceIn(0f, 1f)
             val eased = 1f - (1f - t) * (1f - t)
@@ -520,12 +697,274 @@ class DioramaWorldView @JvmOverloads constructor(
             canvas.drawOval(ringRect, onWavePaint)
         }
 
-        // 4x4 mesh jelly diorama with swap alpha
+        // 5) Base 4x4 mesh diorama with Base parallax (0.45x)
+        val saveBase = canvas.save()
+        canvas.translate(baseParX, baseParY)
         bitmapPaint.alpha = swapAlpha
-        canvas.drawBitmapMesh(bmp, meshCols, meshRows, verts, 0, null, 0, bitmapPaint)
+        canvas.drawBitmapMesh(baseBmp, meshCols, meshRows, verts, 0, null, 0, bitmapPaint)
+
+        // 6) Category-specific overlays and synchronized Actor layer
+        val bucket = effectiveStateBucket()
+        val nightBoost = if (nightMode) 1.38f else 1.0f
+        when (currentCategory) {
+            Category.AIRPORT -> drawAirportActorAndFx(canvas, bucket, nightBoost, baseParX, baseParY, actorParX, actorParY)
+            Category.BUS -> drawBusActorAndFx(canvas, bucket, nightBoost)
+            Category.RAIL -> drawRailActorAndFx(canvas, bucket, nightBoost)
+            Category.CAFE -> if (bucket == 2) drawCafeFx(canvas, nightBoost)
+            Category.CITY -> if (bucket == 2) drawCityFx(canvas, nightBoost)
+            Category.HOME -> if (bucket == 2) drawHomeFx(canvas, nightBoost)
+        }
+        canvas.restoreToCount(saveBase)
     }
 
+    private fun drawAirportActorAndFx(
+        canvas: Canvas,
+        bucket: Int,
+        nightBoost: Float,
+        baseParX: Float,
+        baseParY: Float,
+        actorParX: Float,
+        actorParY: Float
+    ) {
+        val actor = currentActorBitmap ?: return
+        val s = drawSize
+        val cx = drawLeft + s * 0.5f
+        val cy = drawTop + s * 0.5f
+
+        val baseOffX = lerp(motionFromOffX, motionToOffX, motionBlend)
+        val baseOffY = lerp(motionFromOffY, motionToOffY, motionBlend)
+        val baseRot = lerp(motionFromRot, motionToRot, motionBlend)
+        val baseScale = lerp(motionFromScale, motionToScale, motionBlend)
+
+        val isCruising = bucket == 2 && !swapping
+        val extraParX = if (isCruising) (actorParX - baseParX) else 0f
+        val extraParY = if (isCruising) (actorParY - baseParY) else 0f
+
+        val hoverPx = if (bucket == 2) sin(motionTimeSec * (2.0 * PI / 2.4).toFloat()) * (8f * density) else 0f
+        val vibPx = if (bucket == 1) sin(motionTimeSec * 48f) * (0.9f * density) else 0f
+
+        // Sync with Base jelly/swap transform when parked or swapping
+        val syncScaleX = if (isCruising) swapScale else currentMeshScaleX
+        val syncScaleY = if (isCruising) swapScale else currentMeshScaleY
+        val syncShear = if (isCruising) 0f else currentShearPx * 0.45f
+
+        val ax = cx + baseOffX * s + syncShear + extraParX + vibPx
+        val ay = cy + baseOffY * s + hoverPx + extraParY
+
+        // Cruising ground shadow & contrail/cloud streaks (lower-left -> upper-right)
+        if (bucket == 2) {
+            fxPaint.color = Color.argb((42f * powerLevel).toInt().coerceIn(0, 60), 10, 18, 32)
+            canvas.drawOval(cx - s * 0.14f, cy + s * 0.14f, cx + s * 0.10f, cy + s * 0.19f, fxPaint)
+
+            fxStrokePaint.strokeWidth = (2.0f * density).coerceAtLeast(1.5f)
+            for (i in 0 until 5) {
+                val p = (motionTimeSec * 0.72f + streakSeeds[i]) % 1f
+                // Moving from lower-left (-1, +0.58) toward upper-right (+1, -0.58) gives forward left-down motion feel
+                val sx = ax - s * 0.24f + p * s * 0.56f
+                val sy = ay + s * 0.14f - p * s * 0.32f + streakOffsets[i] * s * 0.4f
+                val fade = sin(p * PI.toFloat()).coerceIn(0f, 1f)
+                fxStrokePaint.color = Color.argb((fade * 115f).toInt().coerceIn(0, 120), 236, 246, 255)
+                canvas.drawLine(sx, sy, sx + s * 0.085f, sy - s * 0.049f, fxStrokePaint)
+            }
+        }
+
+        val actorW = s * 0.44f * baseScale * syncScaleX
+        val actorH = actorW * (actor.height.toFloat() / actor.width.toFloat()) * (syncScaleY / syncScaleX.coerceAtLeast(0.5f))
+        val save = canvas.save()
+        canvas.translate(ax, ay)
+        canvas.rotate(baseRot)
+        actorDestRect.set(-actorW * 0.5f, -actorH * 0.5f, actorW * 0.5f, actorH * 0.5f)
+        actorPaint.alpha = swapAlpha
+        canvas.drawBitmap(actor, null, actorDestRect, actorPaint)
+
+        // Wingtip / beacon blink (0.7s cycle) while scanning or portal waiting
+        if (bucket == 1) {
+            val blink = if (((motionTimeSec / 0.7f) % 1f) < 0.5f) 1f else 0.15f
+            val col = if (portalWaiting) Color.rgb(250, 204, 21) else Color.rgb(56, 189, 248)
+            fxPaint.color = Color.argb((blink * 195f * nightBoost).toInt().coerceIn(0, 245), Color.red(col), Color.green(col), Color.blue(col))
+            canvas.drawCircle(-actorW * 0.34f, actorH * 0.12f, 4.5f * density, fxPaint)
+            canvas.drawCircle(actorW * 0.28f, -actorH * 0.08f, 3.8f * density, fxPaint)
+        }
+        canvas.restoreToCount(save)
+    }
+
+    private fun drawBusActorAndFx(canvas: Canvas, bucket: Int, nightBoost: Float) {
+        val actor = currentActorBitmap ?: return
+        val s = drawSize
+        val cx = drawLeft + s * 0.5f
+        val cy = drawTop + s * 0.5f
+
+        val baseOffX = lerp(motionFromOffX, motionToOffX, motionBlend)
+        val baseOffY = lerp(motionFromOffY, motionToOffY, motionBlend)
+        val idleVibPx = if (bucket == 1) sin(motionTimeSec * (2.0 * PI * 14.0).toFloat()) * (1.2f * density) else 0f
+        val bouncePx = if (bucket == 2) sin(motionTimeSec * (2.0 * PI * 5.5).toFloat()) * (2.1f * density) else 0f
+        val pitchDeg = if (bucket == 2) sin(motionTimeSec * (2.0 * PI * 5.5).toFloat() + 0.6f) * 1.4f else 0f
+
+        val ax = cx + baseOffX * s + currentShearPx * 0.45f
+        val ay = cy + baseOffY * s + idleVibPx + bouncePx
+
+        // Road lane / speed streaks along lower-left -> upper-right 30° isometric axis
+        if (bucket == 2) {
+            fxStrokePaint.strokeWidth = (2.2f * density).coerceAtLeast(1.8f)
+            for (i in 0 until 6) {
+                val p = (motionTimeSec * 1.05f + streakSeeds[i]) % 1f
+                val sx = ax - s * 0.28f + p * s * 0.58f
+                val sy = ay + s * 0.21f - p * s * 0.335f + streakOffsets[i] * s * 0.25f
+                val fade = sin(p * PI.toFloat()).coerceIn(0f, 1f)
+                fxStrokePaint.color = Color.argb((fade * 125f).toInt().coerceIn(0, 145), 255, 255, 255)
+                canvas.drawLine(sx, sy, sx + s * 0.068f, sy - s * 0.039f, fxStrokePaint)
+            }
+        }
+
+        val actorW = s * 0.46f * currentMeshScaleX
+        val actorH = actorW * (actor.height.toFloat() / actor.width.toFloat()) * (currentMeshScaleY / currentMeshScaleX.coerceAtLeast(0.5f))
+        val save = canvas.save()
+        canvas.translate(ax, ay)
+        canvas.rotate(pitchDeg)
+        actorDestRect.set(-actorW * 0.5f, -actorH * 0.5f, actorW * 0.5f, actorH * 0.5f)
+        actorPaint.alpha = swapAlpha
+        canvas.drawBitmap(actor, null, actorDestRect, actorPaint)
+
+        // Headlight glow at lower-left front of bus
+        if (bucket == 1 || bucket == 2) {
+            val hColor = when {
+                portalWaiting -> Color.rgb(250, 204, 21)
+                bucket == 1 -> Color.rgb(56, 189, 248)
+                else -> Color.rgb(255, 232, 162)
+            }
+            val a = ((if (bucket == 2) 150f else 175f) * nightBoost).toInt().coerceIn(0, 235)
+            fxPaint.color = Color.argb(a, Color.red(hColor), Color.green(hColor), Color.blue(hColor))
+            canvas.drawOval(-actorW * 0.52f, actorH * 0.02f, -actorW * 0.22f, actorH * 0.26f, fxPaint)
+            if (bucket == 2) {
+                fxPaint.color = Color.argb((a * 0.45f).toInt(), Color.red(hColor), Color.green(hColor), Color.blue(hColor))
+                canvas.drawOval(-actorW * 0.78f, actorH * 0.14f, -actorW * 0.30f, actorH * 0.42f, fxPaint)
+            }
+        }
+        canvas.restoreToCount(save)
+    }
+
+    private fun drawRailActorAndFx(canvas: Canvas, bucket: Int, nightBoost: Float) {
+        val actor = currentActorBitmap ?: return
+        val s = drawSize
+        val cx = drawLeft + s * 0.5f
+        val cy = drawTop + s * 0.5f
+
+        var ax = cx + lerp(motionFromOffX, motionToOffX, motionBlend) * s + currentShearPx * 0.45f
+        var ay = cy + lerp(motionFromOffY, motionToOffY, motionBlend) * s
+        var railAlpha = 1f
+
+        if (bucket == 2) {
+            // High-speed continuous loop from upper-left (-0.34, -0.20) to lower-right (+0.34, +0.20)
+            val p = railLoopProgress
+            ax = cx + lerp(-0.34f, 0.34f, p) * s
+            ay = cy + lerp(-0.20f, 0.20f, p) * s
+            railAlpha = when {
+                p < 0.18f -> (p / 0.18f).coerceIn(0f, 1f)
+                p > 0.82f -> ((1f - p) / 0.18f).coerceIn(0f, 1f)
+                else -> 1f
+            }
+            // 5 cyan speed lines parallel to rail diagonal axis
+            fxStrokePaint.strokeWidth = (2.0f * density).coerceAtLeast(1.6f)
+            for (i in 0 until 5) {
+                val sp = (motionTimeSec * 1.45f + streakSeeds[i]) % 1f
+                val lx = cx + lerp(-0.36f, 0.32f, sp) * s
+                val ly = cy + lerp(-0.22f, 0.18f, sp) * s + streakOffsets[i] * s * 0.32f
+                val fade = sin(sp * PI.toFloat()).coerceIn(0f, 1f)
+                fxStrokePaint.color = Color.argb((fade * 140f).toInt().coerceIn(0, 170), 56, 189, 248)
+                canvas.drawLine(lx, ly, lx + s * 0.085f, ly + s * 0.049f, fxStrokePaint)
+            }
+        } else if (bucket == 1) {
+            ax += sin(motionTimeSec * 42f) * (0.8f * density)
+        }
+
+        val actorW = s * 0.56f * (if (bucket == 2) 1f else currentMeshScaleX)
+        val actorH = actorW * (actor.height.toFloat() / actor.width.toFloat()) *
+            (if (bucket == 2) 1f else (currentMeshScaleY / currentMeshScaleX.coerceAtLeast(0.5f)))
+        val save = canvas.save()
+        canvas.translate(ax, ay)
+        actorDestRect.set(-actorW * 0.5f, -actorH * 0.5f, actorW * 0.5f, actorH * 0.5f)
+        actorPaint.alpha = (swapAlpha * railAlpha).toInt().coerceIn(0, 255)
+        canvas.drawBitmap(actor, null, actorDestRect, actorPaint)
+
+        // Headlight & platform indicator blink
+        if (bucket == 1 || bucket == 2) {
+            val hCol = if (portalWaiting) Color.rgb(250, 204, 21) else Color.rgb(56, 189, 248)
+            val blink = if (bucket == 1) (if (((motionTimeSec / 0.7f) % 1f) < 0.5f) 1f else 0.2f) else 1f
+            fxPaint.color = Color.argb((blink * 175f * nightBoost * railAlpha).toInt().coerceIn(0, 235), Color.red(hCol), Color.green(hCol), Color.blue(hCol))
+            canvas.drawCircle(actorW * 0.30f, actorH * 0.16f, 4.8f * density, fxPaint)
+        }
+        canvas.restoreToCount(save)
+    }
+
+    private fun drawCafeFx(canvas: Canvas, nightBoost: Float) {
+        val s = drawSize
+        val cx = drawLeft + s * 0.5f
+        val cy = drawTop + s * 0.5f
+        // Warm amber window glow (#55FFB84D)
+        val a = (0x55 * powerLevel * nightBoost).toInt().coerceIn(0, 145)
+        fxPaint.color = Color.argb(a, 0xFF, 0xB8, 0x4D)
+        canvas.drawOval(cx - s * 0.20f, cy + s * 0.02f, cx + s * 0.18f, cy + s * 0.18f, fxPaint)
+
+        // 5 rising curved coffee steam wisps above roof
+        fxStrokePaint.strokeWidth = (2.1f * density).coerceAtLeast(1.8f)
+        for (i in 0 until 5) {
+            val p = (motionTimeSec * 0.55f + i * 0.2f) % 1f
+            val baseX = cx - s * 0.08f + i * s * 0.042f
+            val baseY = cy - s * 0.18f - p * s * 0.14f
+            val sway = sin(p * 6f + i) * 6f * density
+            val sa = (sin(p * PI.toFloat()) * 130f * powerLevel).toInt().coerceIn(0, 130)
+            fxStrokePaint.color = Color.argb(sa, 255, 248, 236)
+            steamPath.reset()
+            steamPath.moveTo(baseX, baseY + 12f * density)
+            steamPath.quadTo(baseX + sway, baseY, baseX - sway * 0.5f, baseY - 12f * density)
+            canvas.drawPath(steamPath, fxStrokePaint)
+        }
+    }
+
+    private fun drawCityFx(canvas: Canvas, nightBoost: Float) {
+        val s = drawSize
+        val cx = drawLeft + s * 0.5f
+        val cy = drawTop + s * 0.5f
+        // Soft warm-white window/streetlamp glow
+        val a = (74f * powerLevel * nightBoost).toInt().coerceIn(0, 130)
+        fxPaint.color = Color.argb(a, 255, 245, 224)
+        canvas.drawOval(cx - s * 0.18f, cy - s * 0.04f, cx + s * 0.18f, cy + s * 0.14f, fxPaint)
+
+        // 2 concentric cyan Wi-Fi signal arcs above building (1.6s cycle)
+        fxStrokePaint.strokeWidth = (2.4f * density).coerceAtLeast(2f)
+        val wx = cx
+        val wy = cy - s * 0.20f
+        for (i in 0 until 2) {
+            val p = ((motionTimeSec / 1.6f) + i * 0.45f) % 1f
+            val r = s * (0.05f + 0.11f * p)
+            val wa = ((1f - p) * 195f * powerLevel).toInt().coerceIn(0, 200)
+            fxStrokePaint.color = Color.argb(wa, 56, 189, 248)
+            ringRect.set(wx - r, wy - r, wx + r, wy + r)
+            canvas.drawArc(ringRect, -135f, 90f, false, fxStrokePaint)
+        }
+    }
+
+    private fun drawHomeFx(canvas: Canvas, nightBoost: Float) {
+        val s = drawSize
+        val cx = drawLeft + s * 0.5f
+        val cy = drawTop + s * 0.5f
+        // Warm living room window glow (#66FFC966) gently breathing
+        val breath = 0.85f + 0.15f * sin(motionTimeSec * (2.0 * PI / 3.4).toFloat())
+        val a = (0x66 * powerLevel * nightBoost * breath).toInt().coerceIn(0, 165)
+        fxPaint.color = Color.argb(a, 0xFF, 0xC9, 0x66)
+        canvas.drawOval(cx - s * 0.16f, cy + s * 0.02f, cx + s * 0.14f, cy + s * 0.18f, fxPaint)
+    }
+
+    private fun easeOutCubic(t: Float): Float {
+        val inv = 1f - t
+        return 1f - inv * inv * inv
+    }
+
+    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
     companion object {
+        private const val MOTION_TRANSITION_MS = 550f
+
         fun resolveCategory(ssid: String?, customHomeSsids: Set<String>): Category {
             val clean = ssid?.trim()?.removeSurrounding("\"") ?: return Category.CITY
             if (clean.isEmpty()) return Category.CITY
