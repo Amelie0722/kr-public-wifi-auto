@@ -1236,7 +1236,7 @@ class V1HomeActivity : Activity() {
             dioramaView.setCategory(DioramaWorldView.resolveCategory(snap.displaySsid, homeSsids))
             val dState = when {
                 snap.isConnected -> DioramaWorldView.ConnectionState.ON
-                isPortal || snap.visualState == ConnectionVisualState.CONNECTING -> DioramaWorldView.ConnectionState.CONNECTING
+                isPortal || snap.visualState == ConnectionVisualState.SCANNING -> DioramaWorldView.ConnectionState.CONNECTING
                 else -> DioramaWorldView.ConnectionState.OFF
             }
             dioramaView.setConnectionState(dState)
@@ -1244,7 +1244,7 @@ class V1HomeActivity : Activity() {
         if (::powerDialView.isInitialized) {
             powerDialView.state = when {
                 snap.isConnected -> CeramicPowerDialView.DialState.ON
-                isPortal || snap.visualState == ConnectionVisualState.CONNECTING -> CeramicPowerDialView.DialState.CONNECTING
+                isPortal || snap.visualState == ConnectionVisualState.SCANNING -> CeramicPowerDialView.DialState.CONNECTING
                 else -> CeramicPowerDialView.DialState.OFF
             }
         }
