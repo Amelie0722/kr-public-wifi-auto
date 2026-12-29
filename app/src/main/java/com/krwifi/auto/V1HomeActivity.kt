@@ -247,6 +247,12 @@ class V1HomeActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        val prefAutoArm = uiPrefs.getBoolean(KEY_AUTO_ARM_ENABLED, true)
+        if (prefAutoArm != autoArmEnabled) {
+            autoArmEnabled = prefAutoArm
+            updateSummaries()
+            controller.refreshNow()
+        }
         if (::skylineView.isInitialized) skylineView.resumeAmbientLoop()
         if (::dioramaView.isInitialized) dioramaView.resumePhysicsLoop()
         if (::powerDialView.isInitialized) powerDialView.resumeScanAnimation()
@@ -1849,6 +1855,7 @@ class V1HomeActivity : Activity() {
 
         if (!autoArmEnabled) {
             controller.disarmAllSuggestions {
+                WifiAutoTileService.requestRefresh(this)
                 if (showToast) toast("자동 연결을 일시 중지했어요.")
             }
             return
@@ -1863,6 +1870,7 @@ class V1HomeActivity : Activity() {
         }
 
         controller.syncBackgroundAutoArm(profiles, effectiveSelectedIds(), localDomainsMap()) { res ->
+            WifiAutoTileService.requestRefresh(this)
             updateSummaries()
             if (showToast) {
                 when {
@@ -1911,6 +1919,7 @@ class V1HomeActivity : Activity() {
             autoArmEnabled = false
             persistOptOutState()
             controller.disarmAllSuggestions {
+                WifiAutoTileService.requestRefresh(this)
                 toast("자동 연결을 일시 중지했어요.")
             }
             return
@@ -1963,6 +1972,7 @@ class V1HomeActivity : Activity() {
                     if (result.disarmedOs) {
                         autoArmEnabled = false
                         persistOptOutState()
+                        WifiAutoTileService.requestRefresh(this)
                         updateSummaries()
                         controller.refreshNow()
                         toast("연결을 끊고 자동 연결을 일시 중지했어요.")
@@ -3315,7 +3325,7 @@ class V1HomeActivity : Activity() {
     companion object {
         private const val REQ_NEARBY_WIFI = 201
         private const val REQ_LOCATION = 202
-        private const val KEY_AUTO_ARM_ENABLED = "auto_arm_enabled"
+        internal const val KEY_AUTO_ARM_ENABLED = "auto_arm_enabled"
         private const val KEY_EXCLUDE_OPEN_WIFI = "exclude_open_wifi"
         private const val KEY_EXCLUDED_IDS = "excluded_profile_ids"
         private const val KEY_MIGRATED_SEVEN_WIFI_DEFAULT_OFF_V1 = "migrated_seven_wifi_default_off_v1"
@@ -3326,6 +3336,54 @@ class V1HomeActivity : Activity() {
         private const val PRIMARY_NEUTRAL = 0
         private const val PRIMARY_BLUE = 1
         private const val PRIMARY_PORTAL = 2
+
+        internal data class AutoArmContext(
+            val profiles: List<Profile>,
+            val selectedIds: Set<String>,
+            val localDomains: Map<String, String>
+        )
+
+        internal fun loadAutoArmContext(context: Context): AutoArmContext {
+            val appCtx = context.applicationContext
+            val uiPrefs = appCtx.getSharedPreferences("ui", 0)
+            val excludeOpenWifi = uiPrefs.getBoolean(KEY_EXCLUDE_OPEN_WIFI, false)
+            val excludedIds = LinkedHashSet<String>()
+            if (uiPrefs.contains(KEY_EXCLUDED_IDS)) {
+                excludedIds.addAll(uiPrefs.getStringSet(KEY_EXCLUDED_IDS, emptySet()).orEmpty())
+            }
+            if (!uiPrefs.getBoolean(KEY_MIGRATED_SEVEN_WIFI_DEFAULT_OFF_V1, false)) {
+                excludedIds.add(SEVEN_WIFI_PROFILE_ID)
+                uiPrefs.edit()
+                    .putStringSet(KEY_EXCLUDED_IDS, excludedIds.toSet())
+                    .putBoolean(KEY_MIGRATED_SEVEN_WIFI_DEFAULT_OFF_V1, true)
+                    .apply()
+            }
+
+            val loaded = ProfileRepository(appCtx).load(false)
+            val arr = loaded.json.getJSONArray("profiles")
+            val profiles = ArrayList<Profile>(arr.length())
+            for (i in 0 until arr.length()) {
+                profiles.add(Profile.from(arr.getJSONObject(i)))
+            }
+
+            val selectedIds = LinkedHashSet<String>()
+            for (p in profiles) {
+                if (excludedIds.contains(p.id)) continue
+                if (excludeOpenWifi && p.authType == "OPEN") continue
+                selectedIds.add(p.id)
+            }
+
+            val domainPrefs = appCtx.getSharedPreferences("local_domains", 0)
+            val localDomains = domainPrefs.all.mapNotNull { (k, v) ->
+                (v as? String)?.takeIf { it.isNotBlank() }?.let { k to it }
+            }.toMap()
+
+            return AutoArmContext(
+                profiles = profiles,
+                selectedIds = selectedIds,
+                localDomains = localDomains
+            )
+        }
 
         // Samsung One UI Dark exact color tokens
         private const val COLOR_BG_ROOT = 0xFF000000.toInt()
