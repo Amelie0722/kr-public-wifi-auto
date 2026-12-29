@@ -10,6 +10,7 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Quick Settings TileService with strict 3-state fail-closed synchronization.
@@ -20,6 +21,8 @@ class WifiAutoTileService : TileService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val inFlight = AtomicBoolean(false)
+    private val inFlightGen = AtomicLong(0L)
+    private var inFlightTimeoutTask: Runnable? = null
 
     @Volatile
     private var controller: WifiConnectionController? = null
@@ -40,8 +43,6 @@ class WifiAutoTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        if (!inFlight.compareAndSet(false, true)) return
-
         if (isLocked) {
             unlockAndRun { handleToggle() }
         } else {
@@ -50,6 +51,10 @@ class WifiAutoTileService : TileService() {
     }
 
     override fun onDestroy() {
+        inFlightTimeoutTask?.let { mainHandler.removeCallbacks(it) }
+        inFlightTimeoutTask = null
+        inFlightGen.incrementAndGet()
+        inFlight.set(false)
         controller?.shutdown()
         controller = null
         worker.shutdownNow()
@@ -66,8 +71,37 @@ class WifiAutoTileService : TileService() {
         }
     }
 
+    private fun scheduleInFlightTimeout(token: Long) {
+        mainHandler.post {
+            if (inFlightGen.get() != token) return@post
+            inFlightTimeoutTask?.let { mainHandler.removeCallbacks(it) }
+            val task = Runnable {
+                releaseInFlight(token)
+            }
+            inFlightTimeoutTask = task
+            mainHandler.postDelayed(task, IN_FLIGHT_TIMEOUT_MS)
+        }
+    }
+
+    private fun releaseInFlight(token: Long) {
+        if (inFlightGen.get() == token) {
+            mainHandler.post {
+                if (inFlightGen.get() == token) {
+                    inFlightTimeoutTask?.let { mainHandler.removeCallbacks(it) }
+                    inFlightTimeoutTask = null
+                }
+            }
+            inFlight.set(false)
+        }
+    }
+
     private fun handleToggle() {
+        if (!inFlight.compareAndSet(false, true)) return
+        val token = inFlightGen.incrementAndGet()
+        scheduleInFlightTimeout(token)
+
         worker.execute {
+            var delegatedAsync = false
             try {
                 val ctrl = ensureController()
                 val uiPrefs = applicationContext.getSharedPreferences("ui", 0)
@@ -77,9 +111,13 @@ class WifiAutoTileService : TileService() {
                     uiPrefs.edit()
                         .putBoolean(V1HomeActivity.KEY_AUTO_ARM_ENABLED, false)
                         .apply()
+                    delegatedAsync = true
                     ctrl.disarmAllSuggestions {
-                        applyTileOnMain(Tile.STATE_INACTIVE, SUBTITLE_PAUSED)
-                        inFlight.set(false)
+                        try {
+                            applyTileOnMain(Tile.STATE_INACTIVE, SUBTITLE_PAUSED)
+                        } finally {
+                            releaseInFlight(token)
+                        }
                     }
                     return@execute
                 }
@@ -90,32 +128,47 @@ class WifiAutoTileService : TileService() {
                         .putBoolean(V1HomeActivity.KEY_AUTO_ARM_ENABLED, false)
                         .apply()
                     applyTileOnMain(Tile.STATE_INACTIVE, SUBTITLE_CHECK_APP)
-                    inFlight.set(false)
                     return@execute
                 }
 
                 val ctx = V1HomeActivity.loadAutoArmContext(applicationContext)
+                if (ctx.profiles.isEmpty() || ctx.selectedIds.isEmpty()) {
+                    uiPrefs.edit()
+                        .putBoolean(V1HomeActivity.KEY_AUTO_ARM_ENABLED, false)
+                        .apply()
+                    applyTileOnMain(Tile.STATE_INACTIVE, SUBTITLE_CHECK_APP)
+                    return@execute
+                }
+
+                delegatedAsync = true
                 ctrl.syncBackgroundAutoArm(
                     profiles = ctx.profiles,
                     selectedIds = ctx.selectedIds,
                     localDomains = ctx.localDomains
                 ) { res ->
-                    val ledger = ctrl.readOsSuggestionLedger()
-                    if (res.errorMessage == null && ledger.readSuccess && ledger.count > 0) {
-                        uiPrefs.edit()
-                            .putBoolean(V1HomeActivity.KEY_AUTO_ARM_ENABLED, true)
-                            .apply()
-                        applicationContext.getSharedPreferences("selection", 0).edit()
-                            .putStringSet("selected", ctx.selectedIds)
-                            .apply()
-                        applyTileOnMain(Tile.STATE_ACTIVE, activeSubtitle(ledger.count))
-                    } else {
-                        uiPrefs.edit()
-                            .putBoolean(V1HomeActivity.KEY_AUTO_ARM_ENABLED, false)
-                            .apply()
-                        applyTileOnMain(Tile.STATE_INACTIVE, SUBTITLE_CHECK_APP)
+                    try {
+                        val ledger = res.osLedger
+                        if (res.errorMessage == null &&
+                            res.syncedCount > 0 &&
+                            ledger.readSuccess &&
+                            ledger.count > 0
+                        ) {
+                            uiPrefs.edit()
+                                .putBoolean(V1HomeActivity.KEY_AUTO_ARM_ENABLED, true)
+                                .apply()
+                            applicationContext.getSharedPreferences("selection", 0).edit()
+                                .putStringSet("selected", ctx.selectedIds)
+                                .apply()
+                            applyTileOnMain(Tile.STATE_ACTIVE, activeSubtitle(ledger.count))
+                        } else {
+                            uiPrefs.edit()
+                                .putBoolean(V1HomeActivity.KEY_AUTO_ARM_ENABLED, false)
+                                .apply()
+                            applyTileOnMain(Tile.STATE_INACTIVE, SUBTITLE_CHECK_APP)
+                        }
+                    } finally {
+                        releaseInFlight(token)
                     }
-                    inFlight.set(false)
                 }
             } catch (t: Throwable) {
                 android.util.Log.w("KRWiFiTile", "handleToggle failed: ${t.message}")
@@ -123,7 +176,11 @@ class WifiAutoTileService : TileService() {
                     .putBoolean(V1HomeActivity.KEY_AUTO_ARM_ENABLED, false)
                     .apply()
                 applyTileOnMain(Tile.STATE_INACTIVE, SUBTITLE_CHECK_APP)
-                inFlight.set(false)
+                releaseInFlight(token)
+            } finally {
+                if (!delegatedAsync) {
+                    releaseInFlight(token)
+                }
             }
         }
     }
@@ -170,6 +227,7 @@ class WifiAutoTileService : TileService() {
         private const val TILE_LABEL = "공공 Wi-Fi"
         private const val SUBTITLE_PAUSED = "일시 중지"
         private const val SUBTITLE_CHECK_APP = "앱에서 확인"
+        private const val IN_FLIGHT_TIMEOUT_MS = 12_000L
 
         private fun activeSubtitle(count: Int): String = "켜짐 ($count)"
 

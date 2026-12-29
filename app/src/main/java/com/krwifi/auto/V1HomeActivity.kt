@@ -250,6 +250,7 @@ class V1HomeActivity : Activity() {
         val prefAutoArm = uiPrefs.getBoolean(KEY_AUTO_ARM_ENABLED, true)
         if (prefAutoArm != autoArmEnabled) {
             autoArmEnabled = prefAutoArm
+            lastSnapshot?.let { applyLiveSnapshot(it) }
             updateSummaries()
             controller.refreshNow()
         }
